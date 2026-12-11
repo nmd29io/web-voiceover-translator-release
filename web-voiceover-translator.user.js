@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web Voice-over Translator (Preview)
 // @namespace    https://github.com/nmd29io/web-voiceover-translator
-// @version      0.1.4
+// @version      0.1.5
 // @author       nmd29io
 // @description  Subtitle translation and synchronized voice-over for web videos.
 // @homepageURL  https://github.com/nmd29io/web-voiceover-translator-release
@@ -33,7 +33,7 @@
 
 (function () {
     'use strict';
-    const VERSION = '0.1.4';
+    const VERSION = '0.1.5';
 
     // With @grant, the script runs in an isolated sandbox.
     // Use unsafeWindow to access page data and hook fetch/XHR.
@@ -779,7 +779,40 @@
         for(const id of Object.values(promptFields))$(id).addEventListener('change',()=>{$('promptSave').click();});
         $('ttsToggle').addEventListener('click',()=>{try{localStorage.setItem('bili-ai-enabled',String(enabled));}catch{}});
         try{enabled=siteAdapter.id==='bilibili'&&localStorage.getItem('bili-ai-enabled')==='true';$('ttsToggle').setAttribute('aria-checked',String(enabled));}catch{}
+        // Drag the collapse button without triggering its click action.
+        const dragHandle=$('collapse');dragHandle.style.touchAction='none';dragHandle.style.cursor='grab';
+        let drag=null,ignoreDragClickUntil=0,positionMoved=false;
+        function placePanel(x,y){
+            const r=host.getBoundingClientRect();
+            host.style.left=Math.max(0,Math.min(Math.max(0,innerWidth-r.width),x))+'px';
+            host.style.top=Math.max(0,Math.min(Math.max(0,innerHeight-r.height),y))+'px';
+            host.style.right='auto';host.style.bottom='auto';
+        }
+        function savePanelPosition(){const r=host.getBoundingClientRect();try{localStorage.setItem('bili-ai-panel-position',JSON.stringify({x:r.left,y:r.top}));}catch{}}
+        dragHandle.addEventListener('pointerdown',e=>{
+            if(drag||!e.isPrimary||e.button!==0)return;
+            const r=host.getBoundingClientRect();drag={id:e.pointerId,x:e.clientX,y:e.clientY,left:r.left,top:r.top,moved:false};
+            dragHandle.setPointerCapture(e.pointerId);
+        });
+        dragHandle.addEventListener('pointermove',e=>{
+            if(!drag||drag.id!==e.pointerId)return;
+            const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
+            if(!drag.moved&&Math.hypot(dx,dy)<6)return;
+            drag.moved=true;positionMoved=true;dragHandle.style.cursor='grabbing';placePanel(drag.left+dx,drag.top+dy);
+        });
+        function endPanelDrag(e){
+            if(!drag||drag.id!==e.pointerId)return;
+            if(drag.moved){ignoreDragClickUntil=performance.now()+350;savePanelPosition();}
+            drag=null;dragHandle.style.cursor='grab';
+            if(dragHandle.hasPointerCapture(e.pointerId))dragHandle.releasePointerCapture(e.pointerId);
+        }
+        dragHandle.addEventListener('pointerup',endPanelDrag);dragHandle.addEventListener('pointercancel',endPanelDrag);dragHandle.addEventListener('lostpointercapture',endPanelDrag);
+        dragHandle.addEventListener('click',e=>{if(performance.now()<ignoreDragClickUntil){e.preventDefault();e.stopImmediatePropagation();}},true);
+        function clampPanel(){if(positionMoved){const r=host.getBoundingClientRect();placePanel(r.left,r.top);}}
+        dragHandle.addEventListener('click',()=>requestAnimationFrame(clampPanel));
+        window.addEventListener('resize',clampPanel);
         $('collapse').addEventListener('click',()=>{try{localStorage.setItem('bili-ai-collapsed',String($('body').hidden));}catch{}});try{if(localStorage.getItem('bili-ai-collapsed')==='true')$('collapse').click();}catch{}
+        try{const pos=JSON.parse(localStorage.getItem('bili-ai-panel-position')||'null');if(pos&&Number.isFinite(pos.x)&&Number.isFinite(pos.y)){positionMoved=true;placePanel(pos.x,pos.y);}}catch{}
         try{if(/Android/i.test(navigator.userAgent)&&localStorage.getItem('bili-ai-engine')===null)$('engine').value='system';}catch{}synth?.addEventListener?.('voiceschanged',loadVoices);loadVoices();setTimeout(loadVoices,1000);setTimeout(loadVoices,3000);updateStatusByCapture();
         const testBox=document.createElement('div');testBox.style.cssText='padding:6px;border:1px solid #555';const runButton=document.createElement('button'),exportButton=document.createElement('button'),testStatus=document.createElement('pre');runButton.textContent='Run provider tests';exportButton.textContent='Export report JSON';testStatus.style.whiteSpace='pre-wrap';testBox.append(runButton,exportButton,testStatus);$('inspectList').parentElement.append(testBox);
         let report=[];runButton.onclick=async()=>{runButton.disabled=true;report=[];try{for(const p of ['index','index9','stv']){const started=performance.now();const result=await new Promise(resolve=>providerBatch(p,[{contextIndex:1,text:'你是谁？'}],'Translate into Vietnamese. Return only dialogue: 你是谁？',(error,values)=>resolve({provider:p,error,values,ms:performance.now()-started})));report.push(result);testStatus.textContent=JSON.stringify(report,null,2);}}finally{runButton.disabled=false;}};
