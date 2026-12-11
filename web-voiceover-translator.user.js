@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web Voice-over Translator (Preview)
 // @namespace    https://github.com/nmd29io/web-voiceover-translator
-// @version      0.1.19
+// @version      0.1.20
 // @author       nmd29io
 // @description  Subtitle translation and synchronized voice-over for web videos.
 // @homepageURL  https://github.com/nmd29io/web-voiceover-translator-release
@@ -35,7 +35,7 @@
 
 (function () {
     'use strict';
-    const VERSION = '0.1.19';
+    const VERSION = '0.1.20';
 
     // With @grant, the script runs in an isolated sandbox.
     // Use unsafeWindow to access page data and hook fetch/XHR.
@@ -1113,10 +1113,25 @@
         installCustomProviderEditor();
         installCustomTtsEditor(voiceTest);
         const layout=installControlLayout({viewport:panelViewport,place:(x,y)=>{positionMoved=true;placePanel(x,y);},save:savePanelPosition});
-        let nativeButton=null, nativeMenu=null, nativeItem=null, nativeNav=null, playerRoot=null, lastAction=performance.now(), nativeOpen=false;
+        let nativeButton=null, nativeMenu=null, nativeItem=null, nativeNav=null, playerRoot=null, lastAction=performance.now(), nativeOpen=false, nativePage='', nativeOriginal=new Map();
         const nativeIds=[['source','Nguồn phụ đề'],['translate','Dịch thuật'],['engine','Giọng đọc'],['font','Kiểu phụ đề'],['sync','Đồng bộ'],['merge','Gộp cue'],['volume','Âm lượng TTS'],['buffer','Buffer'],['debug','Debug']];
         const activity=()=>{lastAction=performance.now();if(!host.hasAttribute('data-wv-native'))host.style.opacity='1';};
-        function removeNativeMenu(){nativeItem?.remove();nativeNav?.remove();nativeMenu=nativeItem=nativeNav=null;nativeOpen=false;layout.close();}
+        function restoreNativeOriginal(){for(const [el,display] of nativeOriginal)el.style.display=display;nativeOriginal.clear();}
+        function removeNativeMenu(){restoreNativeOriginal();host.hidden=true;if(nativeNav?.contains(host))(playerRoot||document.body).append(host);nativeItem?.remove();nativeNav?.remove();nativeMenu=nativeItem=nativeNav=null;nativeOpen=false;nativePage='';layout.close();}
+        function showNativePage(id){
+            if(!nativeMenu||!nativeNav)return;
+            host.hidden=true;layout.close();if(nativeNav.contains(host))(playerRoot||document.body).append(host);
+            nativeNav.replaceChildren();nativePage=id;
+            nativeOpen=id!=='settings';
+            if(!nativeOpen){restoreNativeOriginal();nativeItem.hidden=false;nativeNav.hidden=true;nativeNav.style.display='none';nativeMenu.scrollTop=0;return;}
+            for(const el of nativeMenu.children){if(el===nativeItem||el===nativeNav)continue;if(!nativeOriginal.has(el))nativeOriginal.set(el,el.style.display);el.style.display='none';}
+            nativeItem.hidden=true;nativeNav.hidden=false;nativeNav.style.display='';
+            const row=(label,fn)=>{const item=document.createElement('button');item.type='button';item.className=nativeItem.className;item.textContent=label;item.onclick=e=>{e.stopPropagation();fn();};nativeNav.append(item);return item;};
+            const back=row('‹  '+(id==='home'?'Web Voice-over':nativeIds.find(x=>x[0]===id)?.[1]||'Web Voice-over'),()=>showNativePage(id==='home'?'settings':'home'));back.setAttribute('aria-label','Quay lại');back.style.justifyContent='flex-start';
+            if(id==='home'){for(const [key,label] of nativeIds)row(label+' ›',()=>showNativePage(key));}
+            else{nativeNav.append(host);host.hidden=false;layout.open(id);}
+            nativeMenu.scrollTop=0;
+        }
         function mountNativeUI(){
             const p=findPlayerContainer(video);
             if(p!==playerRoot){if(playerRoot){playerRoot.removeEventListener('pointermove',activity);playerRoot.removeEventListener('pointerdown',activity);}playerRoot=p;nativeButton?.remove();nativeButton=null;removeNativeMenu();if(p){p.addEventListener('pointermove',activity,{passive:true});p.addEventListener('pointerdown',activity,{passive:true});}activity();}
@@ -1127,7 +1142,8 @@
                 if(!nativeButton?.isConnected||nativeButton.parentElement!==anchor.parentElement){nativeButton?.remove();nativeButton=document.createElement('button');nativeButton.type='button';nativeButton.className=anchor.className;nativeButton.textContent='WV';nativeButton.title='Web Voice-over TTS';nativeButton.onclick=e=>{e.stopPropagation();$('ttsToggle').click();};anchor.before(nativeButton);}
                 nativeButton.style.color=enabled?'#65e6a5':'';nativeButton.setAttribute('aria-pressed',String(enabled));
                 const menu=anchor.parentElement.querySelector('.pm-card');
-                if(menu!==nativeMenu){removeNativeMenu();nativeMenu=menu;if(menu){nativeItem=document.createElement('button');nativeItem.type='button';nativeItem.className='flex w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-label-md font-semibold text-white/90 transition-colors hover:bg-white/10';nativeItem.textContent='Web Voice-over ›';nativeNav=document.createElement('div');nativeNav.className='flex flex-col gap-1';nativeNav.hidden=true;nativeNav.style.display='none';nativeItem.onclick=e=>{e.stopPropagation();nativeOpen=!nativeOpen;nativeNav.hidden=!nativeOpen;nativeNav.style.display=nativeOpen?'':'none';host.hidden=true;layout.close();};for(const [id,label] of nativeIds){const item=document.createElement('button');item.type='button';item.className=nativeItem.className;item.textContent=label+' ›';item.onclick=e=>{e.stopPropagation();nativeNav.append(host);host.hidden=false;layout.open(id);};nativeNav.append(item);}menu.prepend(nativeItem,nativeNav);}}
+                if(menu!==nativeMenu||(menu&&!nativeItem?.isConnected)){removeNativeMenu();nativeMenu=menu;if(menu){nativeItem=document.createElement('button');nativeItem.type='button';nativeItem.className='flex w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-label-md font-semibold text-white/90 transition-colors hover:bg-white/10';nativeItem.textContent='Web Voice-over ›';nativeNav=document.createElement('div');nativeNav.className='flex flex-col gap-1';nativeNav.hidden=true;nativeNav.style.display='none';nativeItem.onclick=e=>{e.stopPropagation();showNativePage('home');};menu.prepend(nativeItem,nativeNav);}}
+                if(nativeOpen&&nativeMenu){for(const el of nativeMenu.children){if(el===nativeItem||el===nativeNav)continue;if(!nativeOriginal.has(el))nativeOriginal.set(el,el.style.display);el.style.display='none';}}
                 if(!nativeOpen){host.hidden=true;if(host.parentElement!==p)p.append(host);}host.style.position='static';host.style.width='100%';return;
             }
             nativeButton?.remove();nativeButton=null;if(nativeMenu)removeNativeMenu();
