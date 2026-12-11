@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web Voice-over Translator (Preview)
 // @namespace    https://github.com/nmd29io/web-voiceover-translator
-// @version      0.1.13
+// @version      0.1.14
 // @author       nmd29io
 // @description  Subtitle translation and synchronized voice-over for web videos.
 // @homepageURL  https://github.com/nmd29io/web-voiceover-translator-release
@@ -33,7 +33,7 @@
 
 (function () {
     'use strict';
-    const VERSION = '0.1.13';
+    const VERSION = '0.1.14';
 
     // With @grant, the script runs in an isolated sandbox.
     // Use unsafeWindow to access page data and hook fetch/XHR.
@@ -726,7 +726,7 @@
         const save=()=>{try{localStorage.setItem(key,JSON.stringify(config));}catch{}};
         const style=make('style');style.textContent=`
         section,section.collapsed{position:relative;width:max-content;max-width:calc(100vw - 16px);max-height:none;overflow:visible;padding:4px;box-sizing:border-box}header{gap:3px;justify-content:flex-start;flex-wrap:wrap;min-height:30px;touch-action:none}
-        section.wvMinimized{padding:2px}section.wvMinimized header{min-height:0;padding:0}section.wvMinimized .wvVisibility{min-width:26px;height:26px;padding:2px}header .wvQuick{display:flex;flex:0 1 auto;flex-wrap:wrap;gap:3px;align-items:center;min-width:0;min-height:30px}
+        section.wvMinimized{padding:0!important;background:transparent!important;border:0!important;box-shadow:none!important;border-radius:0!important}section.wvMinimized header{min-height:0;padding:0;gap:0;background:transparent!important;border:0;box-shadow:none}section.wvMinimized .wvVisibility{width:30px;min-width:30px;height:30px;padding:0;margin:0;border:1px solid #414650;border-radius:7px;box-sizing:border-box;box-shadow:0 2px 5px #0003;display:grid;place-items:center}#collapse{display:none!important}header .wvQuick{display:flex;flex:0 1 auto;flex-wrap:wrap;gap:3px;align-items:center;min-width:0;min-height:30px}
         .wvQuick button,.wvEdit,.wvVisibility,#collapse{margin:0;height:30px;min-width:30px;padding:3px 5px;background:#292d35;border:1px solid #414650;border-radius:5px;touch-action:none}
         .wvQuick button.on{background:#14566c;color:#c5f0ff}.wvQuick button[data-id=tts].on{background:#173d30;color:#65e6a5}
         .wvQuick svg,.wvTile svg,.wvEdit svg,.wvVisibility svg,.wvClose svg{width:17px;height:17px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;vertical-align:middle;pointer-events:none}
@@ -745,7 +745,7 @@
         const quickBox=make('div','wvQuick');quickBox.dataset.zone='quick';
         const editButton=make('button','wvEdit');editButton.innerHTML=svg('settings');editButton.title='Tùy chỉnh Control';editButton.setAttribute('aria-label',editButton.title);
         bar.querySelector('b')?.remove();stash.append($('ttsToggle'),$('videoPlay'),$('captionToggle'),$('videoTime'));
-        const visibility=make('button','wvVisibility');const menu=make('div','wvMenu');menu.hidden=true;root.append(menu);bar.prepend(quickBox,editButton);bar.append(visibility);
+        const visibility=make('button','wvVisibility');visibility.type='button';const menu=make('div','wvMenu');menu.hidden=true;root.append(menu);bar.prepend(quickBox,editButton);bar.append(visibility);
         const originalNav=root.querySelector('.tabbar');originalNav.hidden=true;
         const gridBox=make('div','wvGrid');gridBox.dataset.zone='grid';
         const hiddenBox=make('div','wvGrid wvHidden');hiddenBox.dataset.zone='hidden';
@@ -774,7 +774,7 @@
         function move(id,zone,target){if(target===id)return;for(const z of ['quick','grid','hidden'])config[z]=config[z].filter(x=>x!==id);const a=config[zone],i=a.indexOf(target);a.splice(i<0?a.length:i,0,id);save();}
         function activate(id){const direct={play:'videoPlay',cc:'captionToggle',tts:'ttsToggle'}[id];if(direct){$(direct).click();refresh();return;}if(!contents[id])return;activePanel=activePanel===id?'':id;render();}
         function placeGrid(){
-            const sr=section.getBoundingClientRect();lastSide=sr.left+sr.width/2<innerWidth/2?'left':'right';const arrowPath=visibility.querySelector('path');const arrowName=config.uiHidden?(lastSide==='right'?'left':'right'):lastSide;if(arrowPath&&arrowPath.getAttribute('d')!==iconPaths[arrowName])arrowPath.setAttribute('d',iconPaths[arrowName]);
+            const sr=section.getBoundingClientRect();lastSide=sr.left+sr.width/2<innerWidth/2?'left':'right';const arrowPath=visibility.querySelector('path');if(config.uiHidden){const arrowName=lastSide==='right'?'left':'right';if(arrowPath&&arrowPath.getAttribute('d')!==iconPaths[arrowName])arrowPath.setAttribute('d',iconPaths[arrowName]);}
             if(config.uiHidden)return;
             const r=section.getBoundingClientRect(),w=Math.min(420,innerWidth-16),above=r.top-8,below=innerHeight-r.bottom-8;
             const up=config.direction==='up'||(config.direction==='auto'&&above>=below);
@@ -787,13 +787,22 @@
             body.style.maxHeight=Math.max(24,(actualUp?above:below)-4)+'px';
             const arrow=body.hidden?actualUp:!actualUp;
             const d=arrow?'m6 15 6-6 6 6':'m6 9 6 6 6-6';
-            const path=collapse.querySelector('path');if(path&&path.getAttribute('d')!==d)path.setAttribute('d',d);
+            const path=visibility.querySelector('path');if(path&&path.getAttribute('d')!==d)path.setAttribute('d',d);visibility.setAttribute('aria-expanded',String(!body.hidden));visibility.title=(body.hidden?(actualUp?'Mở lên':'Mở xuống'):'Thu gọn')+' · Giữ để ẩn giao diện';visibility.setAttribute('aria-label',visibility.title);
             collapse.title=body.hidden?(actualUp?'Mở lên':'Mở xuống'):'Thu gọn';
             collapse.setAttribute('aria-label',collapse.title);
         }
         function refresh(){placeGrid();for(const e of [...quickBox.children,...gridBox.children])updateTile(e);if(activePanel==='time'){seekText.textContent=$('videoTime').textContent;seek.disabled=!video||!Number.isFinite(video.duration);if(!seek.disabled){seek.max=String(video.duration);if(root.activeElement!==seek)seek.value=String(video.currentTime);}}}
-        function render(){section.classList.toggle('wvMinimized',config.uiHidden);quickBox.hidden=editButton.hidden=collapse.hidden=config.uiHidden;visibility.innerHTML=svg(config.uiHidden?'left':'right');visibility.title=config.uiHidden?'Hiện Quick Settings':'Ẩn giao diện';visibility.setAttribute('aria-label',visibility.title);if(config.uiHidden){body.hidden=true;panel.hidden=true;}else body.hidden=collapse.getAttribute('aria-expanded')!=='true';bar.dataset.editing=String(editing);section.classList.toggle('wvEditing',editing);editButton.classList.toggle('on',editing);quickBox.replaceChildren(...config.quick.map(id=>tile(id,'quick')));gridBox.style.gridTemplateColumns=hiddenBox.style.gridTemplateColumns='repeat('+config.cols+',minmax(0,1fr))';gridBox.replaceChildren(...config.grid.map(id=>tile(id,'grid')));hiddenBox.replaceChildren(...(editing?config.hidden.map(id=>tile(id,'hidden')):[]));editor.hidden=resetRow.hidden=!editing;hiddenLabel.hidden=hiddenBox.hidden=!editing;hiddenLabel.textContent='Đã ẩn ('+config.hidden.length+')';cols.value=String(config.cols);direction.value=config.direction;panel.hidden=config.uiHidden||editing||!activePanel;for(const [id,p] of Object.entries(contents))p.hidden=id!==activePanel||editing;panelTitle.textContent=defs[activePanel]||'';panel.setAttribute('aria-label',panelTitle.textContent||'Cài đặt Control');footer.hidden=editing;if(activePanel==='debug')renderInspector();if(activePanel==='buffer'||activePanel==='debug')renderMetrics();refresh();}
-        visibility.onclick=()=>{const host=root.host,before=host.getBoundingClientRect(),side=before.left+before.width/2<innerWidth/2?'left':'right';const edge=side==='right'?before.right:before.left;config.uiHidden=!config.uiHidden;editing=false;activePanel='';closeMenu();save();render();const r=host.getBoundingClientRect();const x=side==='right'?edge-r.width:edge;host.style.left=Math.max(0,Math.min(innerWidth-r.width,x))+'px';host.style.top=Math.max(0,Math.min(innerHeight-r.height,before.top))+'px';host.style.right='auto';host.style.bottom='auto';const pos=host.getBoundingClientRect();try{localStorage.setItem('bili-ai-panel-position',JSON.stringify({x:pos.left,y:pos.top}));}catch{}placeGrid();};
+        function render(){section.classList.toggle('wvMinimized',config.uiHidden);quickBox.hidden=editButton.hidden=config.uiHidden;collapse.hidden=true;visibility.innerHTML=svg(config.uiHidden?'left':'right');visibility.title=config.uiHidden?'Hiện Quick Settings':'Mở / thu gọn · Giữ để ẩn';visibility.setAttribute('aria-expanded',String(!config.uiHidden&&collapse.getAttribute('aria-expanded')==='true'));visibility.setAttribute('aria-label',visibility.title);if(config.uiHidden){body.hidden=true;panel.hidden=true;}else body.hidden=collapse.getAttribute('aria-expanded')!=='true';bar.dataset.editing=String(editing);section.classList.toggle('wvEditing',editing);editButton.classList.toggle('on',editing);quickBox.replaceChildren(...config.quick.map(id=>tile(id,'quick')));gridBox.style.gridTemplateColumns=hiddenBox.style.gridTemplateColumns='repeat('+config.cols+',minmax(0,1fr))';gridBox.replaceChildren(...config.grid.map(id=>tile(id,'grid')));hiddenBox.replaceChildren(...(editing?config.hidden.map(id=>tile(id,'hidden')):[]));editor.hidden=resetRow.hidden=!editing;hiddenLabel.hidden=hiddenBox.hidden=!editing;hiddenLabel.textContent='Đã ẩn ('+config.hidden.length+')';cols.value=String(config.cols);direction.value=config.direction;panel.hidden=config.uiHidden||editing||!activePanel;for(const [id,p] of Object.entries(contents))p.hidden=id!==activePanel||editing;panelTitle.textContent=defs[activePanel]||'';panel.setAttribute('aria-label',panelTitle.textContent||'Cài đặt Control');footer.hidden=editing;if(activePanel==='debug')renderInspector();if(activePanel==='buffer'||activePanel==='debug')renderMetrics();refresh();}
+        function toggleVisibility(){const host=root.host,before=host.getBoundingClientRect(),side=before.left+before.width/2<innerWidth/2?'left':'right';const edge=side==='right'?before.right:before.left;config.uiHidden=!config.uiHidden;editing=false;activePanel='';closeMenu();save();render();const r=host.getBoundingClientRect();const x=side==='right'?edge-r.width:edge;host.style.left=Math.max(0,Math.min(innerWidth-r.width,x))+'px';host.style.top=Math.max(0,Math.min(innerHeight-r.height,before.top))+'px';host.style.right='auto';host.style.bottom='auto';const pos=host.getBoundingClientRect();try{localStorage.setItem('bili-ai-panel-position',JSON.stringify({x:pos.left,y:pos.top}));}catch{}placeGrid();}
+        // Tap toggles the grid, hold hides the UI, and movement remains panel drag.
+        let togglePress=null,toggleTimer=0,toggleIgnore=0;
+        function clearToggle(){clearTimeout(toggleTimer);toggleTimer=0;togglePress=null;}
+        visibility.addEventListener('pointerdown',e=>{if(!e.isPrimary||e.button!==0)return;clearToggle();togglePress={p:e.pointerId,x:e.clientX,y:e.clientY,held:false};if(!config.uiHidden)toggleTimer=setTimeout(()=>{if(togglePress){togglePress.held=true;toggleIgnore=performance.now()+700;}},550);});
+        bar.addEventListener('pointermove',e=>{if(togglePress&&e.pointerId===togglePress.p&&Math.hypot(e.clientX-togglePress.x,e.clientY-togglePress.y)>=6){clearToggle();toggleIgnore=performance.now()+450;}});
+        root.addEventListener('pointerup',e=>{if(!togglePress||e.pointerId!==togglePress.p)return;const held=togglePress.held;clearToggle();if(held){toggleIgnore=performance.now()+700;toggleVisibility();}});
+        root.addEventListener('pointercancel',clearToggle);visibility.addEventListener('pointerleave',()=>{if(togglePress&&!togglePress.held)clearToggle();});
+        visibility.addEventListener('contextmenu',e=>{e.preventDefault();});
+        visibility.onclick=e=>{if(performance.now()<toggleIgnore)return;if(config.uiHidden){toggleVisibility();return;}if(e.shiftKey){toggleVisibility();return;}collapse.click();};
         editButton.onclick=()=>{if(body.hidden)collapse.click();editing=!editing;activePanel='';render();};
         done.onclick=()=>{editing=false;render();};close.onclick=()=>{activePanel='';render();};
         cols.onchange=()=>{config.cols=Number(cols.value);save();render();};direction.onchange=()=>{config.direction=direction.value;save();render();};reset.onclick=()=>{config=JSON.parse(JSON.stringify(defaults));save();render();};
@@ -929,7 +938,7 @@
             if(dragHandle.hasPointerCapture(e.pointerId))dragHandle.releasePointerCapture(e.pointerId);
         }
         root.addEventListener('pointerup',endPanelDrag);dragHandle.addEventListener('pointercancel',endPanelDrag);dragHandle.addEventListener('lostpointercapture',endPanelDrag);
-        dragHandle.addEventListener('click',e=>{if(performance.now()<ignoreDragClickUntil){e.preventDefault();e.stopImmediatePropagation();}},true);
+        dragHandle.addEventListener('click',e=>{if(e.isTrusted&&performance.now()<ignoreDragClickUntil){e.preventDefault();e.stopImmediatePropagation();}},true);
         function clampPanel(){if(positionMoved){const r=host.getBoundingClientRect();placePanel(r.left,r.top);}}
         $('collapse').addEventListener('click',()=>requestAnimationFrame(clampPanel));
         dragHandle.addEventListener('pointerleave',e=>{if(drag&&!drag.moved)endPanelDrag(e);});
