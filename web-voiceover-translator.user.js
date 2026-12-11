@@ -1,0 +1,764 @@
+// ==UserScript==
+// @name         Web Voice-over Translator (Preview)
+// @namespace    https://github.com/nmd29io/web-voiceover-translator
+// @version      0.1.0
+// @match        https://www.bilibili.com/video/*
+// @match        https://www.bilibili.com/bangumi/play/*
+// @match        http://localhost/*
+// @match        http://127.0.0.1/*
+// @icon         https://www.bilibili.com/favicon.ico
+// @require      https://unpkg.com/@andresaya/edge-tts@latest/dist/browser/edge-tts.umd.min.js
+// @grant        GM_xmlhttpRequest
+// @grant        unsafeWindow
+// @connect      sangtacviet.com
+// @connect      api.bilibili.com
+// @connect      index-translate.bilibili.com
+// @connect      *.hdslb.com
+// @run-at       document-start
+// @noframes
+// @license      MIT
+// @updateURL    https://raw.githubusercontent.com/nmd29io/web-voiceover-translator-release/main/web-voiceover-translator.user.js
+// @downloadURL  https://raw.githubusercontent.com/nmd29io/web-voiceover-translator-release/main/web-voiceover-translator.user.js
+// ==/UserScript==
+
+(function () {
+    'use strict';
+    const VERSION = '0.1.0';
+
+    // 页面真实 window：@grant 模式下脚本运行在隔离沙箱，
+    // 必须通过 unsafeWindow 才能读写页面数据、hook 页面的 fetch/XHR
+    const pageWindow = (typeof unsafeWindow !== 'undefined' && unsafeWindow) || window;
+
+    // ==================== 常量 ====================
+    /** 播放器信息接口（含字幕列表） */
+    const PLAYER_API_RE = /\/x\/player\/(?:wbi\/)?v2\b/;
+    const SUB_HOST = 'https://aisubtitle.hdslb.com';
+
+    // 运行期状态
+    const store = {
+        key: '',        // 当前视频标识（bvid|p），用于判断抓到的数据是否属于当前视频
+        cid: null,
+        aid: null,
+        bvid: null,
+        list: [],       // 从播放器接口抓到的字幕列表
+    };
+
+    // ==================== 通用工具 ====================
+
+    /** 当前视频标识：视频页用 bvid + 分P，番剧页用路径 */
+    function bilibiliKey() {
+        const bvid = currentBvid();
+        if (bvid) {
+            const p = new URLSearchParams(location.search).get('p') || '1';
+            return bvid + '|' + p;
+        }
+        return location.pathname;
+    }
+
+    /** 把字幕地址统一成完整 https 地址 */
+    function normalizeUrl(u) {
+        if (!u) return '';
+        if (u.startsWith('//')) return 'https:' + u;
+        if (/^https?:/i.test(u)) return u;
+        if (u.startsWith('/')) return SUB_HOST + u;
+        return SUB_HOST + '/' + u;
+    }
+
+    function clamp(v, min, max) {
+        return Math.max(min, Math.min(max, v));
+    }
+
+    // ==================== 1. 网络抓取（页面世界 hook）====================
+
+    /** 从播放器接口响应里取出字幕列表 */
+    function extractFromPlayerJson(json) {
+        try {
+            const sub = json && json.data && json.data.subtitle;
+            if (!sub || !Array.isArray(sub.subtitles)) return null;
+            return sub.subtitles.filter(s => s && s.subtitle_url);
+        } catch (e) {
+            return null;
+        }
+    }
+
+    /**
+     * 字幕唯一键。
+     * 不能只用 subtitle_url：AI 字幕每次返回的地址可能不同，
+     * 那样反复抓取/反复分析就会把同一条字幕重复累加。
+     */
+    function subKey(s) {
+        if (!s) return '';
+        const kind = isAiSub(s) ? 'ai' : 'sub';
+        const lan = String(s.lan || s.lan_doc || '').trim().toLowerCase();
+        if (lan) return kind + '|' + lan;
+        return kind + '|' + normalizeUrl(s.subtitle_url);
+    }
+
+    /** 合并去重（同一类型 + 同一语言只保留一条）*/
+    function mergeSubs(a, b) {
+        const map = new Map();
+        (a || []).concat(b || []).forEach(s => {
+            if (!s || !s.subtitle_url) return;
+            const k = subKey(s);
+            if (!map.has(k)) map.set(k, s);
+        });
+        return Array.from(map.values());
+    }
+
+    /** 当前页面 URL 里的 bvid（番剧页可能没有） */
+    function currentBvid() {
+        const m = location.pathname.match(/\/video\/(BV[0-9A-Za-z]+)/);
+        return m ? m[1] : '';
+    }
+
+    /** 抓到播放器接口数据 */
+    function matchesIdentity(json, info) {
+        const d=json?.data;
+        return json?.code===0 && !!info.bvid && !!info.cid &&
+            d?.bvid===info.bvid && String(d.cid)===String(info.cid) &&
+            (!info.aid || !d.aid || String(d.aid)===String(info.aid));
+    }
+    function rememberPlayerJson(json) {
+        const d=json?.data, key=bilibiliKey(), bvid=currentBvid();
+        if(!bvid || d?.bvid!==bvid || !d.cid || json.code!==0) return;
+        const subs=extractFromPlayerJson(json);
+        if(!subs?.length)return;
+        // Keep provenance from response, never infer it from the current page.
+        if(store.key!==key || String(store.cid)!==String(d.cid))store.list=[];
+        Object.assign(store,{key,cid:d.cid,bvid:d.bvid,aid:d.aid});
+        store.list=mergeSubs(store.list,subs.map(t=>({...t,identity:{bvid:d.bvid,cid:d.cid,aid:d.aid},source:'Network'})));
+        updateStatusByCapture();
+    }
+    /** hook 页面 fetch */
+    (function hookFetch() {
+        if(location.hostname!=='www.bilibili.com')return;
+        const orig = pageWindow.fetch;
+        if (typeof orig !== 'function') return;
+        pageWindow.fetch = function (input) {
+            const url = typeof input === 'string' ? input : (input && input.url) || '';
+            const key = bilibiliKey();
+            const promise = orig.apply(this, arguments);
+            try {
+                if (PLAYER_API_RE.test(url)) {
+                    promise.then(res => res.clone().json()
+                        .then(json => { if (key === bilibiliKey()) rememberPlayerJson( json); })
+                        .catch(() => {})).catch(() => {});
+                }
+            } catch (e) { /* 忽略 hook 自身异常 */ }
+            return promise;
+        };
+    })();
+
+    /** hook 页面 XMLHttpRequest */
+    (function hookXHR() {
+        if(location.hostname!=='www.bilibili.com')return;
+        const XHR = pageWindow.XMLHttpRequest;
+        if (!XHR) return;
+        const origOpen = XHR.prototype.open;
+        const origSend = XHR.prototype.send;
+
+        XHR.prototype.open = function (method, url) {
+            this.__bsubUrl = url;
+            return origOpen.apply(this, arguments);
+        };
+        XHR.prototype.send = function () {
+            const url = this.__bsubUrl || '';
+            const key = bilibiliKey();
+            if (PLAYER_API_RE.test(url)) {
+                this.addEventListener('load', () => {
+                    try {
+                        if (key !== bilibiliKey()) return;
+                        const type = this.responseType;
+                        if (type && type !== 'text' && type !== 'json') return;
+                        if (type === 'json') {
+                            rememberPlayerJson( this.response);
+                        } else if (this.responseText) {
+                            rememberPlayerJson( JSON.parse(this.responseText));
+                        }
+                    } catch (e) { /* 忽略解析异常 */ }
+                }, { once: true });
+            }
+            return origSend.apply(this, arguments);
+        };
+    })();
+
+    // ==================== 2. 视频信息 ====================
+
+    /** 读取当前视频的 bvid / aid / cid / 标题 / 分P */
+    function getVideoInfo() {
+        const info = { bvid: '', aid: null, cid: null, title: '', p: 1, totalP: 1 };
+
+        info.bvid = currentBvid();
+
+        const pStr = new URLSearchParams(location.search).get('p');
+        if (pStr) info.p = parseInt(pStr, 10) || 1;
+
+        const st = pageWindow.__INITIAL_STATE__;
+        if (st) {
+            // 普通投稿
+            const vd = st.videoData?.bvid === info.bvid ? st.videoData : null;
+            if (vd) {
+                if (vd.aid) info.aid = vd.aid;
+                if (vd.bvid) info.bvid = vd.bvid;
+                info.title = vd.title || info.title;
+                if (Array.isArray(vd.pages) && vd.pages.length) {
+                    info.totalP = vd.pages.length;
+                    const page = vd.pages[info.p - 1] || vd.pages[0];
+                    info.cid = page && page.cid;
+                } else if (vd.cid) {
+                    info.cid = vd.cid;
+                }
+            }
+            // 番剧 / 影视
+            const ep = location.pathname.startsWith('/bangumi/') ? st.epInfo : null;
+            if (ep) {
+                if (ep.aid) info.aid = ep.aid;
+                if (ep.cid) info.cid = ep.cid;
+                if (ep.bvid) info.bvid = ep.bvid;
+                const media = st.mediaInfo && st.mediaInfo.title;
+                info.title = [media, ep.title].filter(Boolean).join(' ') || info.title;
+            }
+        }
+
+        // 兜底：本次会话内抓到的（仅当属于当前视频时可信）
+        if (store.key === bilibiliKey()) {
+            if (info.cid == null) info.cid = store.cid;
+            if (info.aid == null) info.aid = store.aid;
+            if (!info.bvid) info.bvid = store.bvid;
+        }
+
+        if (!info.title) {
+            info.title = document.title.replace(/[_-]哔哩哔哩.*$/, '').trim();
+        }
+        return info;
+    }
+
+    /** 主动请求播放器接口拿字幕列表 */
+    function verifiedApiSubs(json, info) {
+        if (!matchesIdentity(json, info)) return [];
+        const {bvid,cid,aid} = json.data;
+        return (extractFromPlayerJson(json) || []).map(t=>({...t,identity:{bvid,cid,aid},source:'API'}));
+    }
+
+    async function queryPlayerApi(info) {
+        if (!info.cid) return [];
+        const params = new URLSearchParams();
+        if (info.aid) params.set('aid', info.aid);
+        if (info.bvid) params.set('bvid', info.bvid);
+        params.set('cid', info.cid);
+
+        const urls = [
+            `https://api.bilibili.com/x/player/wbi/v2?${params}`,
+            `https://api.bilibili.com/x/player/v2?${params}`,
+        ];
+        for (const u of urls) {
+            try {
+                const res = await pageWindow.fetch(u, { credentials: 'include' });
+                const json = await res.json();
+                const subs = verifiedApiSubs(json, info);
+                if (subs.length) return subs;
+            } catch (e) { /* 换下一个接口 */ }
+            // fetch 失败时用 GM 请求兜底
+            try {
+                const text = await gmGet(u);
+                const json = JSON.parse(text);
+                const subs = verifiedApiSubs(json, info);
+                if (subs.length) return subs;
+            } catch (e) { /* 继续 */ }
+        }
+        return [];
+    }
+
+    /** GM_xmlhttpRequest 兜底请求（绕过 CORS）*/
+    function gmGet(url) {
+        return new Promise((resolve, reject) => {
+            if (typeof GM_xmlhttpRequest !== 'function') return reject(new Error('无 GM_xmlhttpRequest'));
+            GM_xmlhttpRequest({
+                method: 'GET',
+                url,
+                timeout: 20000,
+                onload: r => (r.status >= 200 && r.status < 400)
+                    ? resolve(r.responseText)
+                    : reject(new Error('HTTP ' + r.status)),
+                onerror: () => reject(new Error('网络错误')),
+                ontimeout: () => reject(new Error('请求超时')),
+            });
+        });
+    }
+
+    // ==================== 3. 字幕内容解析 / 格式转换 ====================
+
+    /** 获取字幕 JSON（优先页面 fetch，失败走 GM）*/
+    async function fetchSubtitleJson(rawUrl) {
+        const url = normalizeUrl(rawUrl);
+        const parsed = new URL(url);
+        if (parsed.protocol !== 'https:' || !parsed.hostname.endsWith('.hdslb.com')) throw new Error('Unsupported subtitle URL');
+        try {
+            const res = await pageWindow.fetch(url, { credentials: 'omit' });
+            if (res.ok) return await res.json();
+        } catch (e) { /* 走兜底 */ }
+        const text = await gmGet(url);
+        return JSON.parse(text);
+    }
+
+    /** 兼容多种结构的 body 提取 */
+    function pickBody(json) {
+        if (!json) return null;
+        if (Array.isArray(json.body)) return json.body;
+        if (json.data && Array.isArray(json.data.body)) return json.data.body;
+        return null;
+    }
+
+    /** 触发浏览器下载 */
+    function download(filename, text, withBOM) {
+        const content = (withBOM ? '\ufeff' : '') + text;
+        const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        setTimeout(() => {
+            URL.revokeObjectURL(a.href);
+            a.remove();
+        }, 1500);
+    }
+
+    /** 是否 AI 字幕 */
+    function isAiSub(item) {
+        return /\/ai_subtitle\//.test(item.subtitle_url || '') || /^ai-/i.test(item.lan || '');
+    }
+
+
+    const bilibiliAdapter = {
+        id: 'bilibili',
+        key: bilibiliKey,
+        selectVideo:()=>document.querySelector('.bpx-player-video-wrap video')||document.querySelector('video'),
+        describe:info=>`${info.title} | ${info.bvid} | CID: ${info.cid} | P${info.p}`,
+        capture:()=>`Network: ${store.list.length} tracks`,
+        resetCapture:key=>{if(store.key!==key)Object.assign(store,{key:'',cid:null,aid:null,bvid:null,list:[]});},
+        async getMedia(valid) {
+            const bvid=currentBvid();
+            if(!bvid) throw Error('Strict mode: hiện chỉ hỗ trợ video BV.');
+            const part=Number(new URLSearchParams(location.search).get('p')||1);
+            const j=JSON.parse(await gmGet('https://api.bilibili.com/x/web-interface/view?'+new URLSearchParams({bvid})));
+            const page=j.data?.pages?.find(p=>Number(p.page)===part);
+            if(j.code!==0 || j.data?.bvid!==bvid || !page?.cid)throw Error('Không xác minh được metadata video/Part');
+            const info={bvid,aid:j.data.aid,cid:page.cid,duration:Number(page.duration),title:j.data.title,description:j.data.desc||'',tags:[],p:part};
+            if (!valid()) throw Error('Stale media');
+            try{const tagData=JSON.parse(await gmGet('https://api.bilibili.com/x/tag/archive/tags?'+new URLSearchParams({bvid})));if(tagData.code===0&&Array.isArray(tagData.data))info.tags=tagData.data.map(t=>t.tag_name).filter(Boolean).slice(0,20);}catch{}
+            if(!valid())throw Error('Stale media');
+            return info;
+        },
+        async getTracks(info, {key, valid, allowApi}) {
+            const same = () => store.key === key && store.bvid===info.bvid && String(store.cid) === String(info.cid);
+            let captured = same() ? store.list.slice() : [];
+            let apiList = [];
+            if (allowApi && !captured.length) apiList = await queryPlayerApi(info);
+            if (!valid()) throw Error('Stale media');
+            if (same()) captured = mergeSubs(store.list, captured);
+            let tracks = mergeSubs(captured, apiList);
+            tracks=tracks.filter(t=>t.identity?.bvid===info.bvid && String(t.identity.cid)===String(info.cid));
+            return tracks;
+        },
+        async getCues(track, info) {
+            if (!info || track?.identity?.bvid!==info.bvid || String(track.identity.cid)!==String(info.cid)) throw Error('Subtitle identity mismatch');
+            const body=pickBody(await fetchSubtitleJson(track.subtitle_url));
+            if(!body) throw Error('JSON body khong hop le');
+            return body.map((s,id)=>({id,start:Number(s.from),end:Number(s.to),text:String(s.content||'').trim()}));
+        }
+    };
+
+
+    // Experimental native HTML5 adapter.
+    const genericAdapter = (()=>{
+        const ids=new WeakMap(); let serial=0;
+        const selectVideo=()=>[...document.querySelectorAll('video')].sort((a,b)=>b.clientWidth*b.clientHeight-a.clientWidth*a.clientHeight)[0]||null;
+        function identity(v){if(!v)return location.href+'|no-video';if(!ids.has(v))ids.set(v,++serial);return JSON.stringify([location.href,ids.get(v),v.currentSrc||v.src]);}
+        return {
+            id:'html5', selectVideo, describe:info=>`${info.title} | HTML5`, capture:()=> 'Native TextTrack', resetCapture:()=>{}, key:()=>identity(selectVideo()),
+            async getMedia(valid){const v=selectVideo();if(!v||!valid())throw Error('No active video');return {key:identity(v),video:v,title:document.title,duration:v.duration,tags:[],description:''};},
+            async getTracks(info,{valid}){if(!valid()||identity(selectVideo())!==info.key)throw Error('Stale media');return Array.from(info.video.textTracks).filter(t=>['subtitles','captions'].includes(t.kind)).map(t=>({lan:t.language,lan_doc:t.label,source:'HTML5',native:t,identity:info.key}));},
+            async getCues(track,info){if(track.identity!==info.key||identity(selectVideo())!==info.key||!Array.from(info.video.textTracks).includes(track.native))throw Error('Stale track');const t=track.native,old=t.mode;try{if(old==='disabled')t.mode='hidden';for(let i=0;i<40&&!t.cues?.length;i++){await new Promise(r=>setTimeout(r,100));if(identity(selectVideo())!==info.key)throw Error('Stale media');}if(identity(selectVideo())!==info.key)throw Error('Stale media');return Array.from(t.cues||[],(c,id)=>({id,start:c.startTime,end:c.endTime,text:String(c.text||'').trim()}));}finally{if(old==='disabled'&&t.mode==='hidden')t.mode=old;}}
+        };
+    })();
+
+    const siteAdapter=location.hostname==='www.bilibili.com'?bilibiliAdapter:genericAdapter;
+    function videoKey(){return siteAdapter.key();}
+
+    // Vietnamese UI and timeline integration; subtitle core adapted from Tan-TanZi (MIT).
+    let root, $, segments = [], tracks = [], voices = [], video, overlay;
+    let generation = 0, enabled = false, last = -1, utterance = null;
+    let route = videoKey(), busy = false, verified=null, mediaInfo=null, autoTimer=null;
+    const synth = pageWindow.speechSynthesis;
+    let sentences=[], cursor=0, active=null, hold=null, buffering=false, speedByVoice=new Map();
+    const DEFAULT_API_BASE = "https://index-translate.bilibili.com/v1";
+    const DEFAULT_MODEL = "Index-Translate-35B-A3B";
+    const provider=id=>$(id)?.value||"index";
+    const isIndex=p=>p==="index"||p==="index9";
+    const modelFor=p=>p==="index9"?"Index-Translate-9B":DEFAULT_MODEL;
+    const translations = new Map(), pending = new Map();
+    const bufferDefaults={bufferMax:60,batchMax:15};
+    const bufferConfig={...bufferDefaults,translationParallel:2,audioParallel:5,audioMB:64};
+    function normalizeBuffer(){bufferConfig.batchMax=clamp(Math.round(bufferConfig.batchMax),1,15);bufferConfig.bufferMax=clamp(Math.round(bufferConfig.bufferMax),bufferConfig.batchMax,600);}
+    try{const saved=JSON.parse(localStorage.getItem('bili-ai-buffer-unified')||'{}');for(const k of Object.keys(bufferDefaults))if(Number.isFinite(saved[k]))bufferConfig[k]=saved[k];}catch{}
+    normalizeBuffer();
+    const refillThreshold=()=>bufferConfig.bufferMax-bufferConfig.batchMax;
+    let bufferEnd=-1;
+    function bufferWindow(start,total,end,max,batch){return end<start||end-start<=max-batch?Math.min(total,start+max):Math.min(total,end,start+max);}
+    function sharedEnd(start){bufferEnd=bufferWindow(start,sentences.length,bufferEnd,bufferConfig.bufferMax,bufferConfig.batchMax);return bufferEnd;}
+    const cacheLimit=()=>bufferConfig.audioMB*1048576;
+    const spokenKeys=new Set();
+    let measuredAhead=0, readyCount=0, missingCount=0, bufferCues=0, ramHits=0, apiTranslated=0;
+    function remember(k,v){translations.set(k,v);if(translations.size>10000)translations.delete(translations.keys().next().value);}
+    let translationEpoch=0, translationError='';
+    function invalidateTranslation(){translationEpoch++;bufferEnd=-1;retryCues.clear();keyMemo=new WeakMap();nextTranslation=nextAudio=nextMetrics=0;cancelAudioJobs();readyCount=missingCount=bufferCues=measuredAhead=0;for(const r of new Set(pending.values()))r.abort();pending.clear();translationError='';}
+    const contextDefaults={auto:true,prev:5,next:3,style:'auto',};
+    let contextConfig=structuredClone(contextDefaults);
+    try{const saved=JSON.parse(localStorage.getItem('bili-ai-context-v042')||localStorage.getItem('bili-ai-context')||'null');if(saved)for(const k of Object.keys(contextDefaults))if(k in saved)contextConfig[k]=saved[k];if(!localStorage.getItem('bili-ai-context-v042'))Object.assign(contextConfig,{prev:5,next:3});}catch{}
+    let batchRequests=0,singleRequests=0,batchFallbacks=0;
+    function minRate(){return clamp(Number($('minRate').value)||.8,.5,2);}
+    function maxRate(){return clamp(Number($('rate').value)||1.5,minRate(),2);}
+    const promptDefaults={single:'Translate only target dialogue into natural Vietnamese. Use preferred terms and context.',batch:'Translate each TARGET line into concise, natural Vietnamese for dubbing. Preserve meaning, names, numbers, negation and preferred terminology. Use context only as reference.'};
+    let prompts={...promptDefaults};try{const saved=JSON.parse(localStorage.getItem('bili-ai-prompts')||'{}');for(const k of Object.keys(promptDefaults))if(typeof saved[k]==='string')prompts[k]=saved[k];localStorage.setItem('bili-ai-prompts',JSON.stringify(prompts));}catch{}
+    const inspector=[];
+    function inspect(entry){inspector.unshift({time:new Date().toISOString(),...entry});if(inspector.length>100)inspector.pop();renderInspector();}
+    function renderInspector(){if(!$ || !$('inspectList') || $('inspectList').closest('[data-pane]').hidden || $('body').hidden)return;const sel=$('inspectList'),old=sel.value;sel.replaceChildren();inspector.forEach((e,i)=>{const f=$('inspectFilter').value;if(f==='all'||(f==='error'&&e.status!=='OK')||f===e.type)sel.add(new Option(e.time.slice(11,19)+' | '+e.type+' | '+(e.provider||'')+' | '+e.status,String(i)));});if([...sel.options].some(o=>o.value===old))sel.value=old;else sel.selectedIndex=0;showInspection();}
+    function showInspection(){const e=$('inspectList').selectedIndex<0?null:inspector[Number($('inspectList').value)];$('inspectDetail').textContent=e?JSON.stringify(e,null,2):'Chưa có request';const out=$('inspectSummary');out.replaceChildren();if(!e){out.textContent='Chưa có request';return;}const add=(parent,tag,text)=>{const n=document.createElement(tag);n.textContent=text;parent.append(n);return n;};add(out,'b',e.status+(e.latencyMs!=null?' · '+e.latencyMs+' ms':''));if(e.targets){add(out,'small',(e.parsed||[]).filter(Boolean).length+'/'+e.targets.length+' câu');e.targets.forEach((t,i)=>{const row=add(out,'div','');row.className='inspectRow';add(row,'small','#'+t.id+' · '+t.text);add(row,'div',e.parsed?.[i]||'Chưa có bản dịch');});}}
+    function cleanTranslation(v){if(typeof v!=='string')return null;v=v.trim();if(!v)return null;try{const x=JSON.parse(v);if(typeof x==='string')v=x.trim();else return null;}catch{}if(!v||/[\[\{]\s*["']?\d+["']?\s*[\]:：]|["']\s*:\s*["']|^\s*[\[\{]|```|^\s*\d+\s*[:：.]\s/.test(v)||/[\]}]\s*,?\s*$/.test(v))return null;return v;}
+    const formatCounts={Tagged:0,JSON:0,NDJSON:0,Invalid:0};
+    function parseBatch(raw,group,diagnostics={}){
+        const allowed=new Set(group.map(x=>x.contextIndex)),map=new Map(),seen=new Set();
+        const put=(id,text)=>{if(!/^\d+$/.test(String(id)))return;id=Number(id);if(!allowed.has(id)){(diagnostics.unexpected??=[]).push(id);return;}if(seen.has(id)){(diagnostics.duplicate??=[]).push(id);map.delete(id);return;}seen.add(id);const v=cleanTranslation(text);if(v)map.set(id,v);else (diagnostics.invalid??=[]).push(id);};
+        const accept=x=>{if(Array.isArray(x)){for(const v of x)accept(v);}else if(x&&typeof x==='object'){if(Object.hasOwn(x,'id'))put(x.id,x.text??x.translation);else for(const [id,v] of Object.entries(x))put(id,typeof v==='object'&&v?v.text??v.translation:v);}};
+        const clean=raw.trim().replace(/^```(?:json|text|ndjson)?\s*\n/i,'').replace(/\n\s*```$/,'');
+        let format='Invalid',obj,parsed=false;try{obj=JSON.parse(clean);parsed=true;}catch{}
+        if(parsed){format='JSON';accept(obj);}
+        else if(clean.startsWith('{')){
+            // Scan complete top-level objects, respecting quoted braces and escapes.
+            let depth=0,start=-1,quoted=false,escape=false,bad=false;const objects=[];
+            for(let i=0;i<clean.length;i++){const ch=clean[i];if(depth===0){if(/\s/.test(ch))continue;if(ch!=='{'){bad=true;break;}start=i;depth=1;continue;}if(quoted){if(escape)escape=false;else if(ch==='\\')escape=true;else if(ch==='"')quoted=false;continue;}if(ch==='"')quoted=true;else if(ch==='{')depth++;else if(ch==='}'&&--depth===0){try{objects.push(JSON.parse(clean.slice(start,i+1)));}catch{bad=true;break;}}}
+            if(!bad&&depth===0&&objects.length){format='NDJSON';objects.forEach(accept);}
+        }else{
+            let id=null,lines=[];const flush=()=>{if(id!==null)put(id,lines.join('\n'));};
+            for(const line of clean.split(/\r?\n/)){const m=line.match(/^\s*(?:\[(\d+)\]\s*[:：]?|(\d+)\s*[:：])\s*(.*)$/);if(m){flush();id=Number(m[1]??m[2]);lines=[m[3]];}else if(id!==null)lines.push(line);}flush();if(seen.size)format='Tagged';
+        }
+        diagnostics.format=map.size?format:'Invalid';formatCounts[diagnostics.format]++;
+        diagnostics.missing=group.filter(x=>!map.has(x.contextIndex)).map(x=>x.contextIndex);return group.map(x=>map.get(x.contextIndex)??null);
+    }
+    function plainContext(data){
+        const styleHints={xianxia:'Use natural Vietnamese fantasy terminology and appropriate kinship titles; avoid modern slang.',wuxia:'Use Vietnamese martial-arts terminology and appropriate forms of address.',historical:'Use period-appropriate Vietnamese forms of address; avoid modern slang.',modern:'Use natural contemporary Vietnamese.',technical:'Preserve technical terminology.',literal:'Stay close to the source.',auto:'Match the setting and character relationships.'};
+        const m=data.metadata||{};return ['STYLE: '+data.style+' — '+(styleHints[data.style]||styleHints.auto),'TITLE: '+(m.title||''),'TAGS: '+(m.tags||[]).join(', '),'DESCRIPTION: '+(m.description||''),'PREVIOUS CONTEXT (reference only):',...(data.previous||[]),'PREVIOUS TRANSLATIONS (reference only):',...(data.previousTranslated||[]).map(x=>x.source+' => '+x.target),'NEXT CONTEXT (reference only):',...(data.next||[])].join('\n');
+    }
+    function contextData(group){
+        const cfg=contextConfig,i=group[0].contextIndex,j=group[group.length-1].contextIndex;
+        const before=sentences.slice(Math.max(0,i-cfg.prev),i);
+        const previous=before.map(x=>x.text), next=sentences.slice(j+1,j+1+cfg.next).map(x=>x.text);
+        const metadata=cfg.auto?{title:mediaInfo?.title||'',tags:mediaInfo?.tags||[],description:(mediaInfo?.description||'').slice(0,600)}:{};
+        return {metadata,previous,next,style:cfg.style};
+    }
+    let keyMemo=new WeakMap();
+    function translationKey(c){const hit=keyMemo.get(c);if(hit!==undefined)return hit;const key=JSON.stringify([provider('primaryProvider'),provider('fallbackProvider'),$('fallbackEnabled').checked,DEFAULT_MODEL,mediaInfo?.key,tracks[Number($('tracks').value)]?.lan,c.contextIndex,c.text,(isIndex(provider('primaryProvider'))||($('fallbackEnabled').checked&&isIndex(provider('fallbackProvider'))))?[contextData([c]),prompts.single,prompts.batch]:null]);keyMemo.set(c,key);return key;}
+    function translatedContext(c){return sentences.slice(Math.max(0,c.contextIndex-3),c.contextIndex).map(x=>({source:x.text,target:translations.get(translationKey(x))})).filter(x=>x.target);}
+    function applyContext(){
+        contextConfig={auto:$('contextAuto').checked,prev:Number($('contextPrev').value),next:Number($('contextNext').value),style:$('contextStyle').value};
+        invalidateTranslation();stop();reposition();try{localStorage.setItem('bili-ai-context-v042',JSON.stringify(contextConfig));}catch{}$('contextStatus').textContent='Đã lưu context';
+    }
+    const providerSamples={};const retryCues=new Map();
+    function sample(name,ms){const a=providerSamples[name]||(providerSamples[name]=[]);a.push(ms);if(a.length>500)a.shift();}
+    function routeProviders(main,fallback,on){return on&&main!==fallback?[main,fallback]:[main];}
+    function requestProvider(p,input,callback){
+        const index=isIndex(p),timeout=index?20000:3000,start=performance.now();
+        const payload=index?JSON.stringify({model:modelFor(p),messages:[{role:'user',content:input}],stream:false}):new URLSearchParams({ajax:'trans',content:input}).toString();
+        const diagnostics={provider:p,requestPayload:payload,contextSent:false};
+        let done=false,req;
+        const finish=(err,text=null,raw='')=>{if(done)return;done=true;clearTimeout(timer);diagnostics.latencyMs=Math.round(performance.now()-start);sample(p,diagnostics.latencyMs);callback(err,text,raw,diagnostics);};
+        const timer=setTimeout(()=>{finish('Timeout');req?.abort?.();},timeout+1000);
+        try{req=GM_xmlhttpRequest({method:'POST',url:index?DEFAULT_API_BASE+'/chat/completions':'https://sangtacviet.com/index.php?ngmar=trans&langhint=chinese',anonymous:true,headers:{'Content-Type':index?'application/json':'application/x-www-form-urlencoded'},data:payload,timeout,onload:r=>{
+            const raw=String(r.responseText||'');if(r.status<200||r.status>=300)return finish('HTTP '+r.status,null,raw);
+            let text;try{text=index?JSON.parse(raw).choices?.[0]?.message?.content:raw;if(typeof text!=='string'||!text.trim()||/<\/?(?:html|body|script)\b/i.test(text))throw Error('Invalid response');}catch(e){return finish(e.message,null,raw);}finish(null,text,raw);
+        },onerror:()=>finish('Network error'),ontimeout:()=>finish('Timeout'),onabort:()=>finish('Aborted')});}catch(e){finish(String(e));}
+        return {abort(){if(done)return;done=true;clearTimeout(timer);req?.abort?.();}};
+    }
+    function providerBatch(p,group,prompt,callback){
+        const index=isIndex(p),input=index?prompt:group.map(c=>'['+c.contextIndex+'] '+c.text.replace(/\s+/g,' ')).join('\n');
+        return requestProvider(p,input,(err,text,raw,d)=>{d.contextSent=index&&!!prompt?.includes('PREVIOUS CONTEXT (reference only):');let values=[];if(!err){try{values=index&&group.length===1?[cleanTranslation(text)]:parseBatch(text,group,d);if(!values.some(Boolean))err='No valid IDs';}catch(e){err=e.message;}}callback(err,values,raw,d);});
+    }
+    function translate(c,size=1){
+        if(!c||!verified||verified.key!==videoKey()||new Set(pending.values()).size>=bufferConfig.translationParallel)return;
+        const now=Date.now(),eligible=x=>{const k=translationKey(x);return !translations.has(k)&&!pending.has(k)&&(retryCues.get(k)||0)<=now;};if(!eligible(c))return;
+        const group=sentences.slice(c.contextIndex,Math.max(c.contextIndex+1,sharedEnd(cueStart(video.currentTime)))).filter(eligible).slice(0,Math.min(size,bufferConfig.batchMax));if(!group.length)return;
+        const epoch=translationEpoch,route=videoKey(),keys=group.map(translationKey),job={abort:null};keys.forEach(k=>pending.set(k,job));
+        const valid=()=>epoch===translationEpoch&&route===videoKey()&&verified?.key===route;let handles=[],closed=false;job.abort=()=>{closed=true;handles.forEach(h=>h.abort());};
+        const providers=routeProviders(provider('primaryProvider'),provider('fallbackProvider'),$('fallbackEnabled').checked);let remaining=group.slice();
+        const release=()=>{closed=true;handles.forEach(h=>h.abort());keys.forEach(k=>{if(pending.get(k)===job)pending.delete(k);if(!translations.has(k))retryCues.set(k,Date.now()+3000);});nextAudio=nextTranslation=0;wake();};
+        const run=(i)=>{if(closed||!valid())return;if(!remaining.length||i>=providers.length){release();return;}const g=remaining.slice(),p=providers[i],multi=g.length>1;
+            const prompt=isIndex(p)?(multi?prompts.batch+'\nReturn one [id] translation per line. No commentary.':prompts.single+'\nReturn only translated dialogue.')+'\n'+plainContext({...contextData(g),previousTranslated:translatedContext(g[0])})+'\nTARGET:\n'+(multi?g.map(x=>'['+x.contextIndex+'] '+x.text).join('\n'):g[0].text):null;
+            if(i>0)batchFallbacks++;else if(multi)batchRequests++;else singleRequests++;
+            const h=providerBatch(p,g,prompt,(err,values,raw,diagnostics)=>{if(closed||!valid())return;inspect({type:multi?'Batch':'Single',status:err|| (values.filter(Boolean).length===g.length?'OK':'Partial'),provider:p,video:route,latencyMs:diagnostics.latencyMs,prompt:isIndex(p)?prompt:null,requestPayload:diagnostics.requestPayload,contextSent:diagnostics.contextSent,response:raw,parsed:values,targets:g.map(x=>({id:x.contextIndex,text:x.text})),diagnostics});g.forEach((x,j)=>{const v=values[j],k=translationKey(x);if(v&&!translations.has(k)){remember(k,v);apiTranslated++;}});remaining=remaining.filter(x=>!translations.has(translationKey(x)));if(err)translationError=err;else translationError='';run(i+1);});handles.push(h);
+        };run(0);
+    }
+    function cueStart(t){let i=Math.min(active?.contextIndex??cursor,sentences.length);while(i<sentences.length&&sentences[i].end<=t)i++;return i;}
+    function prefetch(t){
+        if(!$('translate').checked){bufferCues=readyCount=missingCount=0;return;}
+        const start=cueStart(t),window=sentences.slice(start,sharedEnd(start));measuredAhead=window.length;
+        const keys=window.map(translationKey);
+        let ready=0;while(ready<keys.length&&translations.has(keys[ready]))ready++;
+        bufferCues=ready;
+        readyCount=keys.filter(k=>translations.has(k)).length;missingCount=keys.length-readyCount;
+        if(!missingCount)return;
+        const size=bufferConfig.batchMax;
+        for(let j=0;j<window.length&&new Set(pending.values()).size<bufferConfig.translationParallel;j++){
+            const k=keys[j];if(translations.has(k)||pending.has(k))continue;
+            translate(window[j],size);
+        }
+    }
+    let decodeContext=null;
+    const audioCache=new Map(), audioJobs=new Map(), audioFailures=new Map();
+    let audioEpoch=0,audioBytes=0,audioPlayer=null,audioUrl=null,audioHits=0,audioErrors=0,audioUnderruns=0,audioLatency=0,audioDuration=0,audioGenerated=0,audioWait=0;
+    const edgeEnabled=()=> $('engine').value==='edge' && voiceLanguage()==='vi';
+    function audioKey(c,text){return JSON.stringify([mediaInfo?.key,c.start,c.end,$('edgeVoice').value,text]);}
+    function cancelAudioJobs(){audioEpoch++;for(const j of audioJobs.values())j.abort();audioJobs.clear();audioFailures.clear();audioWait=0;}
+    function clearAudioPlayer(){if(audioPlayer){audioPlayer.onended=audioPlayer.onerror=null;audioPlayer.pause();audioPlayer.removeAttribute('src');audioPlayer.load();audioPlayer=null;}if(audioUrl){URL.revokeObjectURL(audioUrl);audioUrl=null;}}
+    let speedHold=null;
+    const baseVideoRate=()=>speedHold&&speedHold.video===video?speedHold.base:(video?.playbackRate||1);
+    const videoFloor=()=> $('adaptiveRate').checked?clamp(Number($('videoFloor').value)||80,50,100)/100:1;
+    function adaptVideo(c,t,duration){
+        const base=baseVideoRate(), slot=Math.max(0,c.end-Math.max(t,c.start));
+        const target=Math.min(base,Math.max(base*videoFloor(),slot*maxRate()/Math.max(.001,duration)));
+        if(target>=base-.005){restoreVideoRate();return;}
+        if(!speedHold)speedHold={video,base,applied:target};
+        speedHold.applied=target;video.playbackRate=target;
+    }
+    function restoreVideoRate(){const h=speedHold;speedHold=null;if(h&&Math.abs(h.video.playbackRate-h.applied)<.005)h.video.playbackRate=h.base;}
+    function onVideoRateChange(){if(speedHold&&Math.abs(video.playbackRate-speedHold.applied)>=.005){speedHold=null;}wake();}
+    function requestAudio(c,text){const k=audioKey(c,text);if(audioCache.has(k)||audioJobs.has(k)||audioJobs.size>=bufferConfig.audioParallel||(audioFailures.get(k)?.until||0)>Date.now())return;
+        const epoch=audioEpoch,ctrl=new AbortController(),start=performance.now();audioJobs.set(k,ctrl);
+        let timer;const deadline=new Promise((_,reject)=>{timer=setTimeout(()=>{ctrl.abort();reject(Error("TTS hard timeout"));},20000);});
+        (async()=>{try{const lib=typeof EdgeTTS!=='undefined'?EdgeTTS:pageWindow.EdgeTTS; if(!lib)throw Error('EdgeTTS library unavailable');
+            const result=await Promise.race([deadline,new lib().generate(text,$('edgeVoice').value,{rate:'0%',outputFormat:'audio-24khz-48kbitrate-mono-mp3',signal:ctrl.signal})]);
+            if(ctrl.signal.aborted||epoch!==audioEpoch)return;
+            const blob=new Blob([result.audio],{type:'audio/mpeg'});if(!blob.size)throw Error('Empty audio');
+            const ac=decodeContext||(decodeContext=new AudioContext());const decoded=await Promise.race([deadline,ac.decodeAudioData(await blob.arrayBuffer())]);const duration=decoded.duration;
+            if(epoch!==audioEpoch||ctrl.signal.aborted)return;
+            if(blob.size>cacheLimit())throw Error('Audio too large');
+            while(audioBytes+blob.size>cacheLimit()&&audioCache.size){const old=audioCache.keys().next().value;audioBytes-=audioCache.get(old).blob.size;audioCache.delete(old);}
+            audioCache.set(k,{blob,duration,end:c.end,media:videoKey(),played:false});audioBytes+=blob.size;audioGenerated++;audioLatency+=performance.now()-start;audioDuration+=duration;audioFailures.delete(k);nextAudio=0;
+        }catch(e){if(epoch===audioEpoch){audioErrors++;const count=(audioFailures.get(k)?.count||0)+1;audioFailures.set(k,{count,until:Date.now()+(count>=3?60000:2000)});console.warn('[Bilibili AI] Edge TTS',e);}}finally{clearTimeout(timer);if(audioJobs.get(k)===ctrl){audioJobs.delete(k);nextAudio=0;wake();}}})();
+    }
+    function audioPrefetch(t){if(!edgeEnabled()){ $('audioStats').textContent='Edge Audio đang tắt';return;}
+        const start=cueStart(t),limit=sharedEnd(start);
+        let first=null;
+        for(let i=start;i<limit;i++){const c=sentences[i];if(c.end<=t)continue;const text=$('translate').checked?translations.get(translationKey(c)):c.text;const a=text&&audioCache.get(audioKey(c,text));if(!a){if(first===null)first=i-start;if(text)requestAudio(c,text);}}
+        const continuous=first??(limit-start);
+        $('audioStats').textContent=`Audio buffer: ${continuous} / ${bufferCapacity(start)} cue | Pending: ${audioJobs.size} | RAM: ${(audioBytes/1048576).toFixed(2)} / ${bufferConfig.audioMB} MB`;
+    }
+    let lastSyncRate=1;
+    function updateSync(t,rate=lastSyncRate){lastSyncRate=rate;const lag=active?Math.max(0,t-active.end):0;const text=`TTS lag: ${lag.toFixed(1)}s | ${rate.toFixed(2)}x | Video: ${(video?.playbackRate||1).toFixed(2)}x`;if($('sync').textContent!==text)$('sync').textContent=text;}
+    function playCached(c,a,t){cursor++;active=c;if(a.played)audioHits++;a.played=true;audioUrl=URL.createObjectURL(a.blob);const p=new Audio(audioUrl);audioPlayer=p;p.preservesPitch=true;adaptVideo(c,t,a.duration);p.playbackRate=clamp(a.duration/Math.max(.25,(c.end-Math.max(t,c.start))/Math.max(.1,video.playbackRate)),minRate(),maxRate());
+        const finish=err=>{if(audioPlayer!==p)return;clearAudioPlayer();active=null;if(err)errors++;else completed++;releaseHold();wake();};p.onended=()=>finish(false);p.onerror=()=>finish(true);p.play().catch(()=>finish(true));updateSync(t,p.playbackRate);}
+    function releaseHold(){hold=null;restoreVideoRate();}
+    let skippedMusic=0, completed=0, errors=0, skippedLate=0;
+    function isMusicCue(text){return /[♪♫♬♩🎵🎶]/u.test(text)||/^[\s\[【(（]*(?:背景音乐|背景音樂|音乐|音樂|纯音乐|純音樂|歌曲|歌声|歌聲|music|background music|instrumental)[\s\]】)）.。]*$/iu.test(text);}
+    function buildSentences(items){const out=[];let a=null;for(const c of items){if($('skipMusic').checked&&isMusicCue(c.text)){if(a){out.push(a);a=null;}continue;}if(a&&(!$('mergeCue').checked||c.start-a.end>Number($('mergeGap').value)/1000||c.end-a.start>Number($('mergeLength').value)||/[。！？!?…]$/.test(a.text))){out.push(a);a=null;}if(!a)a={...c};else{a.text+=(/\p{Script=Han}$/u.test(a.text)&&/^\p{Script=Han}/u.test(c.text)?'':' ')+c.text;a.end=Math.max(a.end,c.end);}}if(a)out.push(a);return out;}
+    function rebuildSpeech(){invalidateTranslation();stop();skippedMusic=$('skipMusic').checked?segments.filter(c=>isMusicCue(c.text)).length:0;sentences=buildSentences(segments);sentences.forEach((c,i)=>c.contextIndex=i);completed=errors=skippedLate=0;reposition();status(`Đã tải ${sentences.length.toLocaleString('vi-VN')} cue${skippedMusic?` · Bỏ ${skippedMusic} cue nhạc`:""}`);}
+    function reposition(){for(const c of sentences)c.audioWaited=false;cursor=sentences.findIndex(c=>c.end>(video?.currentTime||0));if(cursor<0)cursor=sentences.length;}
+    function units(text){return Math.max(1,[...text].filter(c=>/[^\s\p{P}]/u.test(c)).length);}
+
+    function status(t) { if ($) $('status').textContent = t; console.log('[Web Voice-over]', t); }
+    function updateStatusByCapture() { if ($) $('capture').textContent = siteAdapter.capture(); }
+    function stop(resume=true) { clearAudioPlayer(); audioWait=0; utterance = null; active=null; synth.cancel(); synth.resume(); releaseHold(resume); }
+    function reset() { verified=null; mediaInfo=null; if($) $('contextMeta').textContent=''; if($) $('verified').textContent="Chưa xác minh — TTS khóa"; invalidateTranslation(); ++generation; stop(false); segments = []; sentences=[]; cursor=0; skippedMusic=completed=errors=skippedLate=0; tracks = []; last = -1; busy = false; if ($) { $('tracks').replaceChildren();  $('load').disabled = false; } if (overlay) overlay.textContent = ''; }
+    async function analyze() {
+        if (busy) return;
+        reset(); busy = true; $('load').disabled = true;
+        const token = generation, key = videoKey();
+        const valid = () => token === generation && key === videoKey();
+        try {
+            const info=await siteAdapter.getMedia(valid);
+            if(!valid())return;
+            $('contextMeta').textContent=[info.title,...info.tags].join(' | ');
+            mediaInfo={...info, key}; $('media').textContent=siteAdapter.describe(info);
+            status('Dang tim subtitle...');
+            const found=await siteAdapter.getTracks(info,{key,valid,allowApi:$('api').checked});
+            if(!valid())return;
+            tracks=found;
+            if (!tracks.length) throw Error('Không tìm thấy phụ đề có sẵn; hãy bật CC và thử lại.');
+            tracks.forEach((t,i)=>$('tracks').add(new Option(`${t.lan_doc || t.lan || 'Subtitle'} (${t.lan || '?'})`,i)));
+            const preferred = tracks.findIndex(t=>/^(ai-zh|zh)/i.test(t.lan || ''));
+            $('tracks').value = String(Math.max(0,preferred));
+            await loadTrack(Number($('tracks').value));
+        } catch(e) { if(valid()) status(e.message); }
+        finally { if(key === videoKey() && (token===generation || token+1===generation)) { busy=false; $('load').disabled=false; } }
+    }
+    async function loadTrack(i) {
+        const token=++generation, key=videoKey(); verified=null; $('verified').textContent="Đang xác minh — TTS khóa"; invalidateTranslation(); stop(); last=-1; segments=[]; sentences=[]; cursor=0;
+        if (overlay) overlay.textContent='';
+        try {
+            status('Dang tai JSON...');
+            const track=tracks[i], info=mediaInfo;
+            if(!track || !info || info.key!==key)throw Error('Subtitle identity mismatch');
+            const cues=await siteAdapter.getCues(track,info);
+            if(token!==generation || key!==videoKey()) return;
+            segments=cues.filter(s=>Number.isFinite(s.start)&&Number.isFinite(s.end)&&s.end>s.start&&s.text).sort((a,b)=>a.start-b.start);
+            const rawCount=segments.length;
+            const duration=Number(info.duration);
+            const limit=Number.isFinite(duration)&&duration>0?duration:Infinity;
+            const outside=segments.filter(c=>c.end<=0||c.start>=limit||c.start< -2||c.end>limit+2).length;
+            if(!rawCount || outside/rawCount>0.2){segments=[];throw Error(`Timeline không hợp lệ: ${outside}/${rawCount} cue ngoài phạm vi, video ${duration}s`);}
+            segments=segments.filter(c=>c.end>0&&c.start<limit&&c.start>=-2&&c.end<=limit+2).map(c=>({...c,start:Math.max(0,c.start),end:Math.min(limit,c.end)})).filter(c=>c.end>c.start);
+            if(!segments.length)throw Error('Timeline không hợp lệ: không còn cue hợp lệ');
+            if(outside)console.warn('[Bilibili AI] Timeline: bỏ cue ngoài phạm vi',outside,rawCount,duration);
+            verified={key};
+            $('verified').textContent=`Đã xác minh | ${track.source} | ${siteAdapter.id}`;
+            loadVoices(); rebuildSpeech(); console.table(segments.slice(0,10));
+        } catch(e) { if(token===generation) status(e.message); }
+    }
+    function voiceLanguage(){
+        if($('translate').checked)return 'vi';
+        const lan=String(tracks[Number($('tracks').value)]?.lan||'zh').toLowerCase().replace(/^ai-/, '').replace(/_/g,'-');
+        return lan.split('-')[0] || 'zh';
+    }
+    function loadVoices() {
+        const lang=voiceLanguage(), old=localStorage.getItem('bili-ai-voice-'+lang)||$('voices').value;
+        voices=synth.getVoices().filter(v=>v.lang.toLowerCase().split('-')[0]===lang);
+        $('voices').replaceChildren();
+        voices.forEach(v=>$('voices').add(new Option(`${v.name} (${v.lang})`,v.voiceURI)));
+        $('voices').value=voices.find(v=>v.voiceURI===old)?.voiceURI || voices.find(v=>/natural/i.test(v.name))?.voiceURI || voices[0]?.voiceURI || '';
+        if(!voices.length)$('voices').add(new Option(`Không có giọng ${lang}`,''));
+        $('voices').disabled=!voices.length;
+        $('voiceStatus').textContent=voices.length?`${voices.length} voices (${lang})`:`Không có giọng ${lang} — TTS khóa`;
+    }
+    function renderMetrics(){if(!enabled||!verified){$('bufferDetail').textContent=$('audioStats').textContent='Chưa bật TTS hoặc chưa tải phụ đề';}for(const id of ['bufferDetail','audioStats','debug']){const target=$(id+'Cards'),raw=$(id).textContent;if(target.closest('[data-pane]').hidden||$('body').hidden)continue;if(target.dataset.raw===raw)continue;target.dataset.raw=raw;target.replaceChildren();for(const part of raw.split(' | ')){if(id!=='debug'&&part==='Pending: 0')continue;if(!/^(Buffer|Audio buffer|Coverage|Missing translation|Missing audio|First missing|Ready|Missing|Pending|Avg latency|Avg successful API latency|RTF|Thiếu audio khi phát|Lỗi tạo audio|Lỗi phát TTS|Quá hạn|Đã đọc|Lỗi|Formats|Failed|Partial|Last batch error|Limit|RAM|Mode|Cửa sổ|Ngưỡng tải|Lỗi audio|Cue|Câu|Nhạc bỏ|Video):/.test(part)&&raw.includes(' | '))continue;const n=part.indexOf(':');const card=document.createElement('div');card.className='metric';const label=document.createElement('span'),value=document.createElement('strong');label.textContent=n<0?'Trạng thái':id!=='debug'&&part.startsWith('Pending:')?'Đang tải':id==='audioStats'&&part.startsWith('Audio buffer:')?'Buffer':id==='audioStats'&&part.startsWith('RAM:')?'RAM audio':part.slice(0,n);value.textContent=n<0?part:part.slice(n+1).trim();card.append(label,value);const m=value.textContent.match(/^(\d+(?:\.\d+)?) \/ (\d+(?:\.\d+)?) cue$/);if(m){card.classList.add('wide');const bar=document.createElement('div'),fill=document.createElement('i');bar.className='meter';fill.style.width=clamp(Number(m[1])/Math.max(1,Number(m[2]))*100,0,100)+'%';bar.append(fill);card.append(bar);}target.append(card);}}}
+    let nextTranslation=0,nextAudio=0,nextMetrics=0,nextCaption=0,nextBind=0;
+    const bufferCapacity=start=>Math.min(bufferConfig.bufferMax,Math.max(0,sentences.length-start));
+    let tickQueued=false;
+    function wake(){if(tickQueued)return;tickQueued=true;queueMicrotask(()=>{tickQueued=false;tick();});}
+    function tick() {
+        if(!video || !verified || verified.key!==videoKey()) return;
+        const t=video.currentTime, now=performance.now(); if(now>=nextCaption){nextCaption=now+100; let lo=0,hi=segments.length-1,i=-1;
+        while(lo<=hi){const m=(lo+hi)>>1;if(segments[m].start<=t){i=m;lo=m+1;}else hi=m-1;}
+        if(i>=0 && t>=segments[i].end)i=-1;
+        const text=i<0||(!$('showMusic').checked&&isMusicCue(segments[i].text))?'':segments[i].text; let sl=0,sr=sentences.length-1,si=-1;while(sl<=sr){const m=(sl+sr)>>1;if(sentences[m].start<=t){si=m;sl=m+1;}else sr=m-1;}const sc=si>=0&&t<sentences[si].end?sentences[si]:null;const vi=$('translate').checked&&sc?translations.get(translationKey(sc)):null;if(overlay){const mode=$('subMode').value;const caption=mode==='zh'?text:mode==='both'?[text,vi].filter(Boolean).join('\n'):vi||text;if(overlay.textContent!==caption)overlay.textContent=caption;const display=$('subVisible').checked&&caption?'':'none';if(overlay.style.display!==display)overlay.style.display=display;}}
+        if(now>=nextMetrics){$('debug').textContent=`Đã đọc: ${completed} | Quá hạn: ${skippedLate} | Thiếu audio khi phát: ${audioUnderruns} | Lỗi tạo audio: ${audioErrors} | Lỗi phát TTS: ${errors}`;
+        }
+        if(!enabled||video.seeking){$('bufferDetail').textContent=enabled?'Đang tua':'TTS đang tắt';$('audioStats').textContent=enabled?'Đang tua':'TTS đang tắt';return;}
+        if(now>=nextAudio){nextAudio=now+250;audioPrefetch(t);}if(now>=nextTranslation){nextTranslation=now+500;prefetch(t);}
+        if(now>=nextMetrics){nextMetrics=now+500;
+        $('bufferDetail').textContent=$('translate').checked?`Buffer: ${bufferCues} / ${bufferCapacity(cueStart(t))} cue | Pending: ${new Set(pending.values()).size}`:'Translation off';
+        $('translationStatus').textContent=$('translate').checked?`${translations.size} cached | Batch: ${batchRequests} / Single: ${singleRequests} / Fallback: ${batchFallbacks}${translationError?' | '+translationError:''}`:'Translation off';
+        }
+        if(active){
+            if(audioPlayer&&!video.paused&&!buffering&&!audioPlayer.paused&&audioPlayer.readyState>=2&&Number.isFinite(audioPlayer.duration)){const remaining=Math.max(0,audioPlayer.duration-audioPlayer.currentTime);const target=clamp(remaining/Math.max(.25,(active.end-t)/Math.max(.1,video.playbackRate)),minRate(),maxRate());if(target>audioPlayer.playbackRate+.05)audioPlayer.playbackRate=target;}
+            updateSync(t,audioPlayer?.playbackRate??utterance?.rate??1);
+            return;
+        }
+        updateSync(t,lastSyncRate);
+        if(video.paused||buffering||video.ended)return;
+        while(cursor<sentences.length&&sentences[cursor].end<=t){cursor++;skippedLate++;}
+        const c=sentences[cursor];if(!c||c.start>t+0.05)return;
+        let speechText=c.text;
+        if($('translate').checked){const translated=translations.get(translationKey(c));if(!translated){translate(c,bufferConfig.batchMax);if(t<c.end)return;cursor++;skippedLate++;return;}speechText=translated;}
+        if(edgeEnabled()){const a=audioCache.get(audioKey(c,speechText));if(a){playCached(c,a,t);return;}requestAudio(c,speechText);if(!c.audioWaited){c.audioWaited=true;audioUnderruns++;}if(!$('speechFallback').checked){if(t>=c.end){cursor++;skippedLate++;}return;}}
+        const v=voices.find(v=>v.voiceURI===$('voices').value && v.lang.toLowerCase().split('-')[0]===voiceLanguage());
+        if(!v){$('voiceStatus').textContent=`Không có giọng ${voiceLanguage()} — TTS khóa`;return;}
+        if($('translate').checked){const k=translationKey(c);if(spokenKeys.has(k))ramHits++;spokenKeys.add(k);if(spokenKeys.size>10000)spokenKeys.delete(spokenKeys.values().next().value);}cursor++;active=c;
+        const u=new pageWindow.SpeechSynthesisUtterance(speechText);utterance=u;
+        u.voice=v;u.lang=v.lang;
+        const key=v?.voiceURI||'default';const n=units(speechText);const cps=speedByVoice.get(key)||(/zh/i.test(u.lang)?4.5:12);
+        adaptVideo(c,t,n/cps);
+        const available=Math.max(.25,(c.end-Math.max(t,c.start))/Math.max(.1,video.playbackRate));
+        u.rate=clamp(n/cps/available,minRate(),maxRate());
+        let started=0,pausedAt=0,pausedTotal=0;u.onstart=()=>{started=performance.now();};
+        u.onpause=()=>{pausedAt=performance.now();};u.onresume=()=>{if(pausedAt)pausedTotal+=performance.now()-pausedAt;pausedAt=0;};
+        function finish(error){if(utterance!==u)return;const elapsed=(performance.now()-started-pausedTotal)/1000;if(!error&&started&&elapsed>.2&&!pausedAt){const measured=n/elapsed/u.rate;speedByVoice.set(key,.8*cps+.2*clamp(measured,1,40));}if(error)errors++;else completed++;utterance=null;active=null;releaseHold();$('voiceStatus').textContent=error||`Rate: ${u.rate.toFixed(2)}x`;wake();}
+        u.onend=()=>finish();u.onerror=e=>finish(e.error);synth.resume();synth.speak(u);
+        updateSync(t,u.rate);
+    }
+    const events={timeupdate:wake,ratechange:onVideoRateChange,pause:()=>{if(utterance&&!hold)synth.pause();if(audioPlayer&&!hold)audioPlayer.pause();},playing:()=>{buffering=false;hold=null;if(utterance)synth.resume();if(audioPlayer)audioPlayer.play().catch(()=>{});},waiting:()=>{buffering=true;if(utterance&&!hold)synth.pause();if(audioPlayer&&!hold)audioPlayer.pause();},seeking:()=>{invalidateTranslation();stop(false);reposition();},seeked:()=>{buffering=false;reposition();},ended:()=>{stop(false);}};
+    function applyOverlayStyle(){
+        const style={fontFamily:$('subFont').value,fontWeight:$('subWeight').value,fontSize:$('subSize').value+'px',color:$('subColor').value,backgroundColor:$('subBg').value+Math.round(Number($('subOpacity').value)*2.55).toString(16).padStart(2,'0'),lineHeight:$('subSpacing').value,webkitTextStroke:$('subOutline').value+'px black',paintOrder:'stroke fill',width:$('subWidth').value+'%',left:'50%',transform:'translateX(-50%)',borderRadius:'4px',boxSizing:'border-box',padding:'3px 8px',whiteSpace:'pre-wrap',textAlign:'center'};
+        if(overlay)Object.assign(overlay.style,style,{bottom:$('subBottom').value+'px',display:$('subVisible').checked&&overlay.textContent?'':'none'});
+        const sample=$('captionSample');Object.assign(sample.style,style,{position:'absolute',bottom:'auto',top:'50%',transform:'translate(-50%,-50%)',maxHeight:'100%',overflow:'auto'});sample.textContent=$('subMode').value==='zh'?'你就是鬼帝吗？':$('subMode').value==='both'?'你就是鬼帝吗？\nNgươi chính là Quỷ Đế sao?':'Ngươi chính là Quỷ Đế sao?';sample.hidden=!$('subVisible').checked;
+    }
+    function bind(){const v=siteAdapter.selectVideo();if(v===video)return;if(video)Object.entries(events).forEach(([k,f])=>video.removeEventListener(k,f));stop(false);last=-1;video=v;buffering=false;reposition();if(overlay)overlay.remove();if(!v)return;Object.entries(events).forEach(([k,f])=>v.addEventListener(k,f));const parent=v.closest('.bpx-player-container')||v.parentElement;overlay=document.createElement('div');overlay.style.cssText='position:absolute;bottom:65px;left:5%;width:90%;text-align:center;color:white;font:600 16px Arial;line-height:1.35;overflow-wrap:anywhere;white-space:pre-wrap;text-shadow:0 2px 4px black;pointer-events:none;z-index:999';if(getComputedStyle(parent).position==='static')parent.style.position='relative';parent.append(overlay);applyOverlayStyle();}
+    function init(){
+        const host=document.createElement('div');host.style.cssText='position:fixed;right:16px;bottom:20px;z-index:2147483647';document.body.append(host);root=host.attachShadow({mode:'open'});$=id=>root.getElementById(id);
+        root.innerHTML=`<style>:host{all:initial}textarea{width:100%;box-sizing:border-box;background:#292929;color:white}section{width:320px;background:#181818;color:white;padding:14px;border-radius:12px;font:14px Arial;box-shadow:0 4px 20px #0006}button,select,input{font:inherit;color:white;background:#333;border:1px solid #555;border-radius:5px;padding:6px}select{width:100%;margin:6px 0}button{cursor:pointer;margin:4px 2px}small{display:block;color:#aaa;margin:6px 0}#status{color:#00aeec;overflow-wrap:anywhere}header{display:flex;align-items:center;justify-content:space-between;gap:8px}header b{flex:1}section.collapsed header b{display:none}#ttsToggle{flex:none;margin:0;padding:6px 9px;white-space:nowrap}#ttsToggle{display:flex;align-items:center;gap:6px;background:transparent;border:0} .switchTrack{display:inline-block;width:34px;height:20px;border-radius:12px;background:#666;position:relative} .switchTrack:after{content:"";position:absolute;left:3px;top:3px;width:14px;height:14px;border-radius:50%;background:white;transition:transform .15s} #ttsToggle[aria-checked=true] .switchTrack{background:#16864c} #ttsToggle[aria-checked=true] .switchTrack:after{transform:translateX(14px)}#collapse{flex:none;width:30px;height:30px;margin:0;padding:0}section.collapsed{width:max-content;padding:8px 10px}#body[hidden]{display:none!important}section{max-height:90vh;overflow:auto;box-sizing:border-box;max-width:calc(100vw - 32px)}select{box-sizing:border-box}.tabbar{display:flex;flex-wrap:wrap;gap:3px;margin:8px 0}.tabbar button{flex:1;padding:5px 3px;font-size:12px;margin:0}.tabbar button[aria-selected=true]{background:#006d91}.tabpane[hidden]{display:none!important} .group{background:#242424;padding:10px;border-radius:8px;margin:8px 0}.group label,[data-pane="5"] label{display:block;margin:8px 0}section{width:390px}section.collapsed{width:max-content}#captionPreview{height:150px;position:relative;background:linear-gradient(140deg,#304c54,#17252c);overflow:hidden;border-radius:8px;margin:8px 0} .metrics{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:8px 0}.metric{background:#262626;border-radius:7px;padding:8px;min-width:0;overflow-wrap:anywhere}.metric span{display:block;color:#aaa;font-size:11px;margin-bottom:4px}.metric strong{font-size:14px;font-weight:600}.meter{height:7px;background:#444;border-radius:5px;overflow:hidden;margin-top:6px}.meter i{display:block;height:100%;background:#38bdf8}details{margin:8px 0}summary{cursor:pointer}input[type=number]{width:65px}input[type=range]{max-width:100%}pre{font-size:12px} .rawMetric{display:none!important}section{width:370px;padding:12px;background:#191b20;font:13px/1.45 Arial}header{position:sticky;top:-12px;background:#191b20;z-index:3;padding:8px 0}header b{font-size:14px}.tabbar{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}.tabbar button{padding:8px 4px;background:#272a31;border-color:#383c45}.tabbar button[aria-selected=true]{background:#075d78;border-color:#2796b5}.group,details{background:#22252b;border:1px solid #343841;border-radius:8px;padding:10px;margin:8px 0}details details{padding:7px;background:#191b20}summary{font-weight:600;color:#e1e5eb}label{display:block;margin:7px 0}input[type=checkbox]{accent-color:#26a8c7;vertical-align:middle}input[type=range]{accent-color:#38bdf8;width:100%;padding:0}input[type=color]{width:42px;height:28px;padding:2px;vertical-align:middle}select{margin:4px 0 8px}button{padding:7px 10px}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid #38bdf8}small{line-height:1.5;overflow-wrap:anywhere}.metrics{gap:7px}.metric{background:#22252b;border:1px solid #343841}.metric strong{font-size:16px}.metric.wide{grid-column:1/-1}.metric.wide strong{font-size:23px}.meter{height:8px}.meter i{background:#39b98a}#status{border-top:1px solid #343841;padding-top:8px}#inspectSummary{background:#191b20;padding:8px;border-radius:6px} .pair{display:grid;grid-template-columns:1fr 1fr;gap:8px}.pair label{min-width:0}.sectionTitle{font-weight:600;margin:12px 0 4px;color:#e1e5eb} .muted{color:#aab1bc;font-size:12px} [hidden]{display:none!important}</style><section><header><b>Web Voice-over v${VERSION}</b><button id="ttsToggle" role="switch" aria-checked="false" aria-label="TTS"><span>TTS</span><span class="switchTrack" aria-hidden="true"></span></button><button id="collapse" aria-label="Thu gon" aria-expanded="true" title="Thu gon">−</button></header><div id="body"><nav class="tabbar" role="tablist"><button role="tab" data-tab="0">Video</button><button role="tab" data-tab="1">Dịch</button><button role="tab" data-tab="2">TTS</button><button role="tab" data-tab="3">Buffer</button><button role="tab" data-tab="4">Debug</button><button role="tab" data-tab="5">Caption</button></nav><div class="tabpane" data-pane="0"><small id="media"></small><small id="verified" style="color:#4ade80;overflow-wrap:anywhere">Chưa xác minh — TTS khóa</small><small id="capture"></small><label><input id="api" type="checkbox" checked> API fallback</label><button id="load">Lấy subtitle</button><select id="tracks"></select><div class="group"><b>Gộp phụ đề</b><label><input id="mergeCue" type="checkbox" checked> Gộp cue thành câu</label><label>Khoảng cách tối đa (ms) <input id="mergeGap" type="number" min="0" max="1500" step="50" value="500"></label><label>Thời lượng tối đa (s) <input id="mergeLength" type="number" min="2" max="20" value="8"></label></div></div><div class="tabpane" data-pane="1" hidden><div><label><input id="translate" type="checkbox" checked> Dịch ZH → VI</label></div><small id="translationStatus"></small><div><label><input id="fallbackEnabled" type="checkbox" checked> Bật fallback</label> </div><details><summary>Translation Context</summary><small id="contextMeta"></small><label><input type="checkbox" id="contextAuto"> Title / Tags / Description</label><div>Trước <select id="contextPrev"></select> Sau <select id="contextNext"></select></div><select id="contextStyle"><option value="auto">Auto</option><option value="modern">Hiện đại</option><option value="wuxia">Võ hiệp</option><option value="xianxia">Tiên hiệp</option><option value="historical">Cổ trang</option><option value="technical">Kỹ thuật</option><option value="literal">Sát nghĩa</option></select><small id="contextStatus"></small></details><details><summary>Prompt Editor</summary><label>Single</label><textarea id="promptSingle" rows="5"></textarea><label>Batch</label><textarea id="promptBatch" rows="5"></textarea><button id="promptSave">Áp dụng</button><button id="promptReset">Mặc định</button><small id="promptStatus"></small></details></div><div class="tabpane" data-pane="2" hidden><select id="engine"><option value="edge">Edge TTS Audio</option><option value="speech">Web Speech</option></select><select id="edgeVoice"><option value="vi-VN-HoaiMyNeural">HoaiMy</option><option value="vi-VN-NamMinhNeural">NamMinh</option></select><label><input id="speechFallback" type="checkbox" checked> Web Speech fallback</label><select id="voices"></select><small id="voiceStatus"></small><label>Tốc độ tối thiểu <input id="minRate" type="number" min="0.5" max="2" step="0.1" value="0.8"></label><br><label>Tốc độ tối đa <input id="rate" type="number" min="0.5" max="2" step="0.1" value="1.5"></label><label><input id="adaptiveRate" type="checkbox" checked> Tự giảm tốc video</label><label>Tốc độ video tối thiểu (%) <input id="videoFloor" type="number" min="50" max="100" step="5" value="80"></label><small>Video luôn chạy — bỏ câu đã hết thời gian, không dừng video để chờ TTS.</small><small id="sync"></small></div><div class="tabpane" data-pane="3" hidden><small class="rawMetric" id="bufferDetail">Chưa phát</small><b>Bản dịch</b><div class="metrics" id="bufferDetailCards"></div><small class="rawMetric" id="audioStats">Audio buffer: 0</small><b>Audio TTS</b><div class="metrics" id="audioStatsCards"></div></div><div class="tabpane" data-pane="4" hidden><details open><summary>Debug Monitor</summary><small class="rawMetric" id="debug"></small><b>Phát video</b><div class="metrics" id="debugCards"></div></details><details><summary>Translation Inspector</summary><select id="inspectFilter"><option value="all">Tất cả</option><option value="error">Lỗi / một phần</option><option>Batch</option><option>Single</option></select><select id="inspectList"></select><button id="inspectCopy">Sao chép chi tiết</button><button id="inspectExport">Export JSON</button><button id="inspectClear">Xóa</button><pre id="inspectSummary" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre><details><summary>Prompt và JSON đầy đủ</summary><pre id="inspectDetail" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:360px;overflow:auto"></pre></details></details></div><div class="tabpane" data-pane="5" hidden><details open><summary>Subtitle trên video</summary><div id="captionPreview"><span id="captionSample">Ngươi chính là Quỷ Đế sao?</span></div><label>Font <select id="subFont"><option value="Arial" selected>Arial</option><option value="Segoe UI">Segoe UI</option><option value="Tahoma">Tahoma</option><option value="Verdana">Verdana</option><option value="Times New Roman">Times New Roman</option></select></label><label>Kiểu chữ <select id="subWeight"><option value="400">Thường</option><option value="600" selected>Vừa</option><option value="700">Đậm</option></select></label><label>Ngôn ngữ <select id="subMode"><option value="vi" selected>Tiếng Việt</option><option value="zh">Tiếng Trung</option><option value="both">Song ngữ</option></select></label><label>Màu chữ <input id="subColor" type="color" value="#ffffff"></label><label>Màu nền <input id="subBg" type="color" value="#000000"></label><label>Độ đậm nền (%) <input id="subOpacity" type="range" value="50" min="0" max="100" step="1"> <output id="subOpacityOut"></output></label><label>Viền chữ (px) <input id="subOutline" type="range" value="1" min="0" max="4" step="1"> <output id="subOutlineOut"></output></label><label>Chiều rộng (%) <input id="subWidth" type="range" value="90" min="30" max="100" step="1"> <output id="subWidthOut"></output></label><label>Khoảng cách dòng <input id="subSpacing" type="range" value="1.3" min="1" max="2" step="0.1"> <output id="subSpacingOut"></output></label><button id="captionReset">Khôi phục mặc định</button><div><label><input id="subVisible" type="checkbox" checked> Hiện subtitle trên video</label></div><div><label>Cỡ chữ: <output id="subSizeOut">16</output> px <input id="subSize" type="range" min="10" max="48" value="16"></label></div><div><label>Vị trí từ đáy: <output id="subBottomOut">65</output> px <input id="subBottom" type="range" min="0" max="200" value="65"></label></div></details><div><label><input id="skipMusic" type="checkbox" checked> Bỏ TTS lời bài hát / nhạc</label></div><div><label><input id="showMusic" type="checkbox" checked> Hiện subtitle nhạc</label></div><button id="export">JSON</button></div><small id="status">Ready</small></div></section>`;
+        const pane=n=>root.querySelector('[data-pane="'+n+'"]');
+        const nav=root.querySelector('.tabbar');
+        for(const n of [0,2,5,1,3,4])nav.append(root.querySelector('[data-tab="'+n+'"]'));
+        const group=(parent,title,nodes)=>{const g=document.createElement('div');g.className='group';const b=document.createElement('b');b.textContent=title;g.append(b,...nodes);parent.append(g);return g;};
+        const labelOf=id=>$(id).closest('label')||$(id);
+        const vp=pane(0), merge=vp.querySelector('.group');
+        group(vp,'Nguồn phụ đề',[$('tracks'),$('load'),labelOf('api')]);vp.append(merge);
+        const tech=document.createElement('details');tech.innerHTML='<summary>Thông tin xác minh</summary>';tech.append($('verified'),$('capture'));vp.append(tech);
+        const tp=pane(2);
+        group(tp,'Giọng đọc',[$('engine'),$('edgeVoice'),$('voices'),labelOf('speechFallback'),$('voiceStatus')]);
+        const rates=document.createElement('div');rates.className='pair';rates.append(labelOf('minRate'),labelOf('rate'));group(tp,'Tốc độ đọc (x)',[rates]);
+        group(tp,'Khớp thời lượng',[labelOf('adaptiveRate'),labelOf('videoFloor')]);tp.append($('sync'));for(const el of [...tp.children])if(el.tagName==='BR')el.remove();
+        const cp=pane(5), cd=cp.querySelector('details');cd.replaceWith(...cd.children);cp.querySelector('summary')?.remove();
+        cp.prepend(labelOf('subVisible'),labelOf('subMode'),$('captionPreview'));
+        group(cp,'Chữ và kích thước',[labelOf('subFont'),labelOf('subWeight'),labelOf('subSize'),labelOf('subSpacing')]);
+        group(cp,'Màu và nền',[labelOf('subColor'),labelOf('subBg'),labelOf('subOpacity'),labelOf('subOutline')]);
+        group(cp,'Vị trí',[labelOf('subBottom'),labelOf('subWidth')]);
+        group(cp,'Nhạc và xuất phụ đề',[labelOf('skipMusic'),labelOf('showMusic'),$('export')]);cp.append($('captionReset'));for(const el of [...cp.children])if(el.tagName==='DIV'&&!el.children.length)el.remove();
+        const dp=pane(4), inspectorPanel=$('inspectList').closest('details');inspectorPanel.open=true;dp.prepend(inspectorPanel);dp.querySelector('details:nth-child(2)')?.removeAttribute('open');
+        const bp=pane(3);
+        const cfgPanel=document.createElement('details');cfgPanel.open=true;cfgPanel.innerHTML='<summary>Cài đặt buffer</summary>';bp.append(cfgPanel);
+        const configFields=[['batchMax','Batch (cue)',1,15],['bufferMax','Tải trước tối đa (cue)',1,600]];
+        const cfgGrid=document.createElement('div');cfgGrid.className='compactGrid';cfgPanel.append(cfgGrid);
+        for(const [id,label,min,max] of configFields){const l=document.createElement('label');l.textContent=label;const e=document.createElement('input');Object.assign(e,{id,type:'number',min,max,step:1,defaultValue:bufferDefaults[id],value:bufferConfig[id]});l.append(e);cfgGrid.append(l);}
+        function saveBuffer(){for(const [id,,min,max] of configFields){const e=$(id);bufferConfig[id]=clamp(e.value!==''&&Number.isFinite(+e.value)?Math.round(+e.value):bufferDefaults[id],min,max);}normalizeBuffer();for(const [id] of configFields)$(id).value=bufferConfig[id];bufferEnd=-1;nextTranslation=nextAudio=nextMetrics=0;try{localStorage.setItem('bili-ai-buffer-unified',JSON.stringify({batchMax:bufferConfig.batchMax,bufferMax:bufferConfig.bufferMax}));}catch{status('Không lưu được cài đặt');}wake();}
+        for(const [id] of configFields)$(id).onchange=()=>saveBuffer(id);saveBuffer();
+        const resetCfg=document.createElement('button');resetCfg.textContent='Mặc định';resetCfg.onclick=()=>{for(const [id] of configFields)$(id).value=bufferDefaults[id];saveBuffer();};cfgPanel.append(resetCfg);
+        const style=document.createElement('style');style.textContent=`section{width:420px;max-height:calc(100vh - 40px);overflow:hidden;display:flex;flex-direction:column;padding:9px;font-size:12px}header,.tabbar{flex:none}.tabbar{display:grid;grid-template-columns:repeat(3,1fr);position:sticky;top:0;background:#181818;z-index:2;margin:5px 0}#body{min-height:0;overflow:hidden;display:flex;flex-direction:column}.tabpane{min-height:0;overflow:auto;overscroll-behavior:contain}.group{padding:6px;margin:4px 0}.group label,[data-pane="5"] label{margin:3px 0}button,select,input{padding:3px;font-size:12px}select{margin:2px 0}small{margin:3px 0}details{margin:3px 0;padding:4px}#captionPreview{height:78px;margin:4px 0}.compactGrid,.pair{display:grid;grid-template-columns:1fr 1fr;gap:4px 8px}.compactGrid label{display:flex;flex-direction:column;gap:2px}.compactGrid input{width:100%;box-sizing:border-box}.metric{padding:5px}.metrics{gap:4px;margin:4px 0}.metric strong{font-size:12px}#status{flex:none;max-height:32px;overflow:hidden}input[type=range]{max-width:100px}input[type=number]{max-width:90px}textarea{max-height:100px}#inspectSummary{max-height:130px;overflow:auto}section.collapsed{width:max-content}`;root.append(style);
+        for(const g of cp.querySelectorAll('.group')){const labels=[...g.querySelectorAll(':scope > label')];if(labels.length>1){const grid=document.createElement('div');grid.className='compactGrid';grid.append(...labels);g.append(grid);}}
+        // Compact controls, preserving existing IDs and persistence handlers.
+        for(const id of ['subSize','subSpacing','subOpacity','subOutline','subBottom','subWidth']){const input=$(id),label=labelOf(id),output=label.querySelector('output');const titles={subSize:'Cỡ chữ',subSpacing:'Khoảng cách dòng',subOpacity:'Độ đậm nền',subOutline:'Viền chữ',subBottom:'Vị trí đáy',subWidth:'Chiều rộng'};const units={subSize:'px',subSpacing:'×',subOpacity:'%',subOutline:'px',subBottom:'px',subWidth:'%'};const line=document.createElement('span');line.className='rangeHead';const name=document.createElement('span');name.textContent=titles[id];const val=document.createElement('span');val.append(output,document.createTextNode(' '+units[id]));line.append(name,val);label.replaceChildren(line,input);label.classList.add('rangeLabel');}
+        for(const [id,title] of configFields){const input=$(id),label=input.parentElement;const match=title.match(/^(.*?) \((.*?)\)$/);const name=document.createElement('span');name.textContent=match?match[1]:title;const unit=document.createElement('span');unit.textContent=match?match[2]:'';label.replaceChildren(name,input,unit);}
+        const music=labelOf('skipMusic').closest('.group');const musicDetails=document.createElement('details');musicDetails.innerHTML='<summary>Nhạc và xuất phụ đề</summary>';musicDetails.append(...[...music.children].filter(x=>x.tagName!=='B'));music.replaceWith(musicDetails);
+        const compact=document.createElement('style');compact.textContent=`section{font:12px/1.3 Arial,sans-serif;padding:7px;max-height:calc(100vh - 24px)}header{position:static;padding:2px 0;min-height:30px}#collapse{width:26px;height:26px}.tabbar{gap:3px;margin:4px 0}.tabbar button{height:28px;padding:3px}.tabpane{scrollbar-width:thin;scrollbar-color:#555 #191b20}.tabpane::-webkit-scrollbar{width:5px}.tabpane::-webkit-scrollbar-thumb{background:#555;border-radius:4px}.group,details{padding:5px;margin:3px 0}.group>b{font-size:11px;color:#b8c2ce}.compactGrid{gap:3px 8px}.compactGrid label{margin:1px 0;gap:1px}select,button,input{box-sizing:border-box}select,input[type=number]{height:26px}button{margin:2px;padding:3px 6px}#captionPreview{height:64px;margin:3px 0}.rangeHead{display:flex;justify-content:space-between;gap:3px;font-size:11px}.rangeLabel input[type=range]{width:100%;max-width:none;height:16px;margin:0}.rangeLabel output{display:inline}input[type=color]{height:22px;width:100%}#status{padding:2px 0;margin:2px 0;font-size:11px}.metric{padding:3px 5px;border:0;background:transparent}.metric span{display:inline;margin-right:5px}.metric.wide{background:#22252b}.metric.wide strong{font-size:18px}.metrics{gap:2px}.metric.wide span{display:block}.meter{height:5px;margin-top:3px}[data-pane="3"] .compactGrid{display:block}[data-pane="3"] .compactGrid label{display:grid;grid-template-columns:1fr 65px 48px;align-items:center;gap:5px;margin:2px 0}[data-pane="3"] .compactGrid input{height:24px}[data-pane="3"] .metric:has(strong:empty){display:none}#inspectSummary{white-space:normal!important;font:12px/1.35 Arial;max-height:240px;padding:4px}.inspectRow{padding:5px 0;border-bottom:1px solid #343841}.inspectRow small{color:#aab1bc;margin:0 0 2px}#inspectDetail{scrollbar-width:thin}section.collapsed{width:max-content}`;root.append(compact);
+        const tabs=[...root.querySelectorAll('[data-tab]')],panes=[...root.querySelectorAll('[data-pane]')];
+        function selectTab(i){try{localStorage.setItem('bili-ai-tab',i);}catch{}tabs.forEach(b=>b.setAttribute('aria-selected',String(Number(b.dataset.tab)===i)));panes.forEach(p=>p.hidden=Number(p.dataset.pane)!==i);if(i===4)renderInspector();renderMetrics();}tabs.forEach(b=>b.onclick=()=>selectTab(Number(b.dataset.tab)));selectTab(clamp(Number(localStorage.getItem('bili-ai-tab')||0),0,5));
+
+        const captionDefaults={"subSize": "16", "subBottom": "65", "subVisible": true, "subFont": "Arial", "subWeight": "600", "subMode": "vi", "subColor": "#ffffff", "subBg": "#000000", "subOpacity": "50", "subOutline": "1", "subWidth": "90", "subSpacing": "1.3"};
+        function saveCaption(id){const el=$(id);if($(id+'Out'))$(id+'Out').textContent=el.value;try{localStorage.setItem('bili-ai-'+id,el.type==='checkbox'?String(el.checked):el.value);}catch{}}
+        for(const id of Object.keys(captionDefaults)){const el=$(id);try{const v=localStorage.getItem('bili-ai-'+id);if(v!==null){if(el.type==='checkbox')el.checked=v==='true';else el.value=v;}}catch{}el.oninput=()=>{saveCaption(id);applyOverlayStyle();};saveCaption(id);}
+        $('captionReset').onclick=()=>{for(const [id,v] of Object.entries(captionDefaults)){const el=$(id);if(el.type==='checkbox')el.checked=v;else el.value=v;saveCaption(id);}applyOverlayStyle();};applyOverlayStyle();
+        for(const id of ['mergeCue','mergeGap','mergeLength','skipMusic','showMusic']){const el=$(id);try{const v=localStorage.getItem('bili-ai-'+id);if(v!==null){if(el.type==='checkbox')el.checked=v==='true';else el.value=v;}}catch{}el.addEventListener('change',()=>{if(el.type==='number')el.value=clamp(el.value!==''&&Number.isFinite(Number(el.value))?Number(el.value):Number(el.defaultValue),Number(el.min),Number(el.max));try{localStorage.setItem('bili-ai-'+id,el.type==='checkbox'?String(el.checked):el.value);}catch{}if(id.startsWith('merge')){ $('mergeGap').disabled=$('mergeLength').disabled=!$('mergeCue').checked;if(segments.length)rebuildSpeech();}});} $('mergeGap').disabled=$('mergeLength').disabled=!$('mergeCue').checked;
+
+        for(const id of ['adaptiveRate','videoFloor']){const el=$(id);try{const v=localStorage.getItem('bili-ai-'+id);if(v!==null){if(el.type==='checkbox')el.checked=v==='true';else el.value=v;}}catch{}el.onchange=()=>{try{localStorage.setItem('bili-ai-'+id,el.type==='checkbox'?String(el.checked):el.value);}catch{}if(id==='videoFloor')el.value=clamp(Number(el.value)||80,50,100);restoreVideoRate();cancelAudioJobs();wake();};}
+        const promptFields={single:'promptSingle',batch:'promptBatch'};
+        const fillPrompts=()=>{for(const [k,id] of Object.entries(promptFields))$(id).value=prompts[k];};fillPrompts();
+        const savePrompts=()=>{invalidateTranslation();stop();translations.clear();reposition();try{localStorage.setItem('bili-ai-prompts',JSON.stringify(prompts));}catch{}$('promptStatus').textContent='Đã áp dụng; cache dịch đã xóa';};
+        $('promptSave').onclick=()=>{for(const [k,id] of Object.entries(promptFields))prompts[k]=$(id).value.trim()||promptDefaults[k];savePrompts();};$('promptReset').onclick=()=>{prompts={...promptDefaults};fillPrompts();savePrompts();};
+        $('inspectFilter').onchange=renderInspector;$('inspectCopy').onclick=async()=>{try{await navigator.clipboard.writeText($('inspectDetail').textContent);status('Đã sao chép');}catch{status('Không thể sao chép; dùng Export JSON');}};$('inspectList').onchange=showInspection;$('inspectExport').onclick=()=>download('translation-inspector.json',JSON.stringify(inspector,null,2),false);$('inspectClear').onclick=()=>{inspector.length=0;renderInspector();};
+        for(const id of ['minRate','rate']){try{const v=localStorage.getItem('bili-ai-'+id);if(v!==null)$(id).value=v;}catch{}$(id).onchange=()=>{const lo=minRate(),hi=maxRate();$('minRate').value=lo;$('rate').value=hi;try{localStorage.setItem('bili-ai-minRate',lo);localStorage.setItem('bili-ai-rate',hi);}catch{}};}
+        $('contextAuto').checked=contextConfig.auto;$('contextStyle').value=contextConfig.style;
+        for(const [id,k] of [['contextPrev','prev'],['contextNext','next']]){for(let i=0;i<=10;i++)$(id).add(new Option(String(i),String(i)));$(id).value=String(contextConfig[k]);}
+
+        for(const id of ['engine','edgeVoice'])$(id).onchange=()=>{cancelAudioJobs();stop();reposition();};
+
+        $('fallbackEnabled').onchange=()=>{invalidateTranslation();stop();reposition();wake();};$('translate').onchange=()=>{invalidateTranslation();stop();reposition();$('voices').value='';loadVoices();};$('collapse').onclick=()=>{const collapsed=!$('body').hidden;$('body').hidden=collapsed;root.querySelector('section').classList.toggle('collapsed',collapsed);$('collapse').textContent=collapsed?'+':'−';$('collapse').setAttribute('aria-expanded',String(!collapsed));$('collapse').title=collapsed?'Mo rong':'Thu gon';$('collapse').setAttribute('aria-label',$('collapse').title);};$('skipMusic').onchange=()=>{if(segments.length)rebuildSpeech();};$('load').onclick=analyze;$('tracks').onchange=()=>loadTrack(Number($('tracks').value));$('ttsToggle').onclick=()=>{enabled=!enabled;$('ttsToggle').setAttribute('aria-checked',String(enabled));if(enabled){reposition();tick();}else{invalidateTranslation();stop();}};$('export').onclick=()=>{if(segments.length)download('subtitle.json',JSON.stringify(segments,null,2),false);};
+        // Persist controls previously missing storage; existing handlers remain intact.
+        for(const [id,title,anchor] of [['primaryProvider','Dịch chính',$('fallbackEnabled')],['fallbackProvider','Fallback',$('fallbackEnabled')]]){const label=document.createElement('label');label.textContent=title;const sel=document.createElement('select');sel.id=id;sel.innerHTML='<option value="index">Index 35B</option><option value="index9">Index 9B</option>'+'<option value="stv">Sáng Tác Việt</option>';try{const saved=localStorage.getItem('bili-ai-'+id);sel.value=['index','index9','stv'].includes(saved)?saved:(saved==='vp'||id==='fallbackProvider')?'stv':'index';localStorage.setItem('bili-ai-'+id,sel.value);}catch{}label.append(sel);anchor.closest('label').before(label);sel.onchange=()=>{try{localStorage.setItem('bili-ai-'+id,sel.value);}catch{}invalidateTranslation();stop();reposition();wake();};}
+        for(const id of ['engine','edgeVoice','speechFallback','translate','api','fallbackEnabled']){const el=$(id);try{const v=localStorage.getItem('bili-ai-'+id)??(id==='fallbackEnabled'?localStorage.getItem('bili-ai-stvEnabled'):null);if(v!==null){if(el.type==='checkbox')el.checked=v==='true';else if([...el.options].some(o=>o.value===v))el.value=v;}}catch{}el.addEventListener('change',()=>{try{localStorage.setItem('bili-ai-'+id,el.type==='checkbox'?String(el.checked):el.value);}catch{status('Không lưu được cài đặt');}});}
+        $('voices').addEventListener('change',()=>{try{localStorage.setItem('bili-ai-voice-'+voiceLanguage(),$('voices').value);}catch{}});
+        for(const id of ['contextAuto','contextPrev','contextNext','contextStyle'])$(id).addEventListener('change',applyContext);
+        for(const id of Object.values(promptFields))$(id).addEventListener('change',()=>{$('promptSave').click();});
+        $('ttsToggle').addEventListener('click',()=>{try{localStorage.setItem('bili-ai-enabled',String(enabled));}catch{}});
+        try{enabled=localStorage.getItem('bili-ai-enabled')==='true';$('ttsToggle').setAttribute('aria-checked',String(enabled));}catch{}
+        $('collapse').addEventListener('click',()=>{try{localStorage.setItem('bili-ai-collapsed',String($('body').hidden));}catch{}});try{if(localStorage.getItem('bili-ai-collapsed')==='true')$('collapse').click();}catch{}
+        synth.addEventListener('voiceschanged',loadVoices);loadVoices();setTimeout(loadVoices,1000);setTimeout(loadVoices,3000);updateStatusByCapture();
+        const testBox=document.createElement('div');testBox.style.cssText='padding:6px;border:1px solid #555';const runButton=document.createElement('button'),exportButton=document.createElement('button'),testStatus=document.createElement('pre');runButton.textContent='Run provider tests';exportButton.textContent='Export report JSON';testStatus.style.whiteSpace='pre-wrap';testBox.append(runButton,exportButton,testStatus);$('inspectList').parentElement.append(testBox);
+        let report=[];runButton.onclick=async()=>{runButton.disabled=true;report=[];try{for(const p of ['index','index9','stv']){const started=performance.now();const result=await new Promise(resolve=>providerBatch(p,[{contextIndex:1,text:'你是谁？'}],'Translate into Vietnamese. Return only dialogue: 你是谁？',(error,values)=>resolve({provider:p,error,values,ms:performance.now()-started})));report.push(result);testStatus.textContent=JSON.stringify(report,null,2);}}finally{runButton.disabled=false;}};
+        exportButton.onclick=()=>download('bilibili-runtime-report.json',JSON.stringify({version:VERSION,tests:report,latencies:providerSamples,audio:{generated:audioGenerated,errors:audioErrors,underruns:audioUnderruns,bytes:audioBytes},skippedLate},null,2),false);
+        let nextRender=0;
+        setInterval(()=>{const k=videoKey();if(k!==route){route=k;reset();siteAdapter.resetCapture(k);updateStatusByCapture();status('Video changed; verifying subtitle...');clearTimeout(autoTimer);autoTimer=setTimeout(()=>{if(videoKey()===k)analyze();},800);}const now=performance.now();if(now>=nextBind){nextBind=now+500;bind();}tick();if(now>=nextRender){nextRender=now+500;renderMetrics();}},250);
+        document.addEventListener('visibilitychange',()=>{nextTranslation=nextAudio=nextMetrics=nextCaption=0;wake();});
+        bind();
+        autoTimer=setTimeout(analyze,800);
+    }
+    if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init,{once:true});else init();
+})();
