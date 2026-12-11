@@ -1,7 +1,12 @@
 // ==UserScript==
 // @name         Web Voice-over Translator (Preview)
 // @namespace    https://github.com/nmd29io/web-voiceover-translator
-// @version      0.1.0
+// @version      0.1.1
+// @author       nmd29io
+// @description  Subtitle translation and synchronized voice-over for web videos.
+// @homepageURL  https://github.com/nmd29io/web-voiceover-translator-release
+// @credit       Tan-TanZi - original Bilibili subtitle downloader (MIT)
+// @match        https://m.bilibili.com/*
 // @match        https://www.bilibili.com/video/*
 // @match        https://www.bilibili.com/bangumi/play/*
 // @match        http://localhost/*
@@ -21,31 +26,35 @@
 // @downloadURL  https://raw.githubusercontent.com/nmd29io/web-voiceover-translator-release/main/web-voiceover-translator.user.js
 // ==/UserScript==
 
+// Subtitle extraction adapted from Tan-TanZi (MIT):
+// https://github.com/Tan-TanZi/bili-subtitle-downloader
+// Web Voice-over Translator integration and maintenance: nmd29io.
+
 (function () {
     'use strict';
-    const VERSION = '0.1.0';
+    const VERSION = '0.1.1';
 
-    // 页面真实 window：@grant 模式下脚本运行在隔离沙箱，
-    // 必须通过 unsafeWindow 才能读写页面数据、hook 页面的 fetch/XHR
+    // With @grant, the script runs in an isolated sandbox.
+    // Use unsafeWindow to access page data and hook fetch/XHR.
     const pageWindow = (typeof unsafeWindow !== 'undefined' && unsafeWindow) || window;
 
-    // ==================== 常量 ====================
-    /** 播放器信息接口（含字幕列表） */
+    // ==================== Constants ====================
+    /** Player information endpoint, including subtitle tracks. */
     const PLAYER_API_RE = /\/x\/player\/(?:wbi\/)?v2\b/;
     const SUB_HOST = 'https://aisubtitle.hdslb.com';
 
-    // 运行期状态
+    // Runtime state
     const store = {
-        key: '',        // 当前视频标识（bvid|p），用于判断抓到的数据是否属于当前视频
+        key: '',        // Current video identity (bvid|p), used to validate captured data.
         cid: null,
         aid: null,
         bvid: null,
-        list: [],       // 从播放器接口抓到的字幕列表
+        list: [],       // Subtitle tracks captured from the player API.
     };
 
-    // ==================== 通用工具 ====================
+    // ==================== Utilities ====================
 
-    /** 当前视频标识：视频页用 bvid + 分P，番剧页用路径 */
+    /** Video identity: BVID and part for video pages; path for series pages. */
     function bilibiliKey() {
         const bvid = currentBvid();
         if (bvid) {
@@ -55,7 +64,7 @@
         return location.pathname;
     }
 
-    /** 把字幕地址统一成完整 https 地址 */
+    /** Normalize subtitle URLs to absolute HTTPS URLs. */
     function normalizeUrl(u) {
         if (!u) return '';
         if (u.startsWith('//')) return 'https:' + u;
@@ -68,9 +77,9 @@
         return Math.max(min, Math.min(max, v));
     }
 
-    // ==================== 1. 网络抓取（页面世界 hook）====================
+    // ==================== 1. Network capture (page-context hooks)====================
 
-    /** 从播放器接口响应里取出字幕列表 */
+    /** Extract subtitle tracks from player API responses. */
     function extractFromPlayerJson(json) {
         try {
             const sub = json && json.data && json.data.subtitle;
@@ -82,9 +91,9 @@
     }
 
     /**
-     * 字幕唯一键。
-     * 不能只用 subtitle_url：AI 字幕每次返回的地址可能不同，
-     * 那样反复抓取/反复分析就会把同一条字幕重复累加。
+     * Unique subtitle track key.
+     * Do not key only by subtitle_url: AI subtitle URLs can change,
+     * which would duplicate tracks across captures.
      */
     function subKey(s) {
         if (!s) return '';
@@ -94,7 +103,7 @@
         return kind + '|' + normalizeUrl(s.subtitle_url);
     }
 
-    /** 合并去重（同一类型 + 同一语言只保留一条）*/
+    /** Merge and deduplicate by type and language.*/
     function mergeSubs(a, b) {
         const map = new Map();
         (a || []).concat(b || []).forEach(s => {
@@ -105,13 +114,13 @@
         return Array.from(map.values());
     }
 
-    /** 当前页面 URL 里的 bvid（番剧页可能没有） */
+    /** BVID from the current URL (may be absent on series pages). */
     function currentBvid() {
         const m = location.pathname.match(/\/video\/(BV[0-9A-Za-z]+)/);
         return m ? m[1] : '';
     }
 
-    /** 抓到播放器接口数据 */
+    /** Process captured player API data. */
     function matchesIdentity(json, info) {
         const d=json?.data;
         return json?.code===0 && !!info.bvid && !!info.cid &&
@@ -129,9 +138,9 @@
         store.list=mergeSubs(store.list,subs.map(t=>({...t,identity:{bvid:d.bvid,cid:d.cid,aid:d.aid},source:'Network'})));
         updateStatusByCapture();
     }
-    /** hook 页面 fetch */
+    /** Hook page fetch. */
     (function hookFetch() {
-        if(location.hostname!=='www.bilibili.com')return;
+        if(!['www.bilibili.com','m.bilibili.com'].includes(location.hostname))return;
         const orig = pageWindow.fetch;
         if (typeof orig !== 'function') return;
         pageWindow.fetch = function (input) {
@@ -144,14 +153,14 @@
                         .then(json => { if (key === bilibiliKey()) rememberPlayerJson( json); })
                         .catch(() => {})).catch(() => {});
                 }
-            } catch (e) { /* 忽略 hook 自身异常 */ }
+            } catch (e) { /* Ignore hook errors. */ }
             return promise;
         };
     })();
 
-    /** hook 页面 XMLHttpRequest */
+    /** Hook page XMLHttpRequest. */
     (function hookXHR() {
-        if(location.hostname!=='www.bilibili.com')return;
+        if(!['www.bilibili.com','m.bilibili.com'].includes(location.hostname))return;
         const XHR = pageWindow.XMLHttpRequest;
         if (!XHR) return;
         const origOpen = XHR.prototype.open;
@@ -175,16 +184,16 @@
                         } else if (this.responseText) {
                             rememberPlayerJson( JSON.parse(this.responseText));
                         }
-                    } catch (e) { /* 忽略解析异常 */ }
+                    } catch (e) { /* Ignore parsing errors. */ }
                 }, { once: true });
             }
             return origSend.apply(this, arguments);
         };
     })();
 
-    // ==================== 2. 视频信息 ====================
+    // ==================== 2. Video metadata ====================
 
-    /** 读取当前视频的 bvid / aid / cid / 标题 / 分P */
+    /** Read video BVID, AID, CID, title and part. */
     function getVideoInfo() {
         const info = { bvid: '', aid: null, cid: null, title: '', p: 1, totalP: 1 };
 
@@ -195,7 +204,7 @@
 
         const st = pageWindow.__INITIAL_STATE__;
         if (st) {
-            // 普通投稿
+            // Regular video uploads
             const vd = st.videoData?.bvid === info.bvid ? st.videoData : null;
             if (vd) {
                 if (vd.aid) info.aid = vd.aid;
@@ -209,7 +218,7 @@
                     info.cid = vd.cid;
                 }
             }
-            // 番剧 / 影视
+            // Series and films
             const ep = location.pathname.startsWith('/bangumi/') ? st.epInfo : null;
             if (ep) {
                 if (ep.aid) info.aid = ep.aid;
@@ -220,7 +229,7 @@
             }
         }
 
-        // 兜底：本次会话内抓到的（仅当属于当前视频时可信）
+        // Fallback to session capture only when it matches the current video.
         if (store.key === bilibiliKey()) {
             if (info.cid == null) info.cid = store.cid;
             if (info.aid == null) info.aid = store.aid;
@@ -233,7 +242,7 @@
         return info;
     }
 
-    /** 主动请求播放器接口拿字幕列表 */
+    /** Request subtitle tracks from the player API. */
     function verifiedApiSubs(json, info) {
         if (!matchesIdentity(json, info)) return [];
         const {bvid,cid,aid} = json.data;
@@ -257,19 +266,19 @@
                 const json = await res.json();
                 const subs = verifiedApiSubs(json, info);
                 if (subs.length) return subs;
-            } catch (e) { /* 换下一个接口 */ }
-            // fetch 失败时用 GM 请求兜底
+            } catch (e) { /* Try the next endpoint. */ }
+            // Fall back to GM requests when fetch fails.
             try {
                 const text = await gmGet(u);
                 const json = JSON.parse(text);
                 const subs = verifiedApiSubs(json, info);
                 if (subs.length) return subs;
-            } catch (e) { /* 继续 */ }
+            } catch (e) { /* Continue. */ }
         }
         return [];
     }
 
-    /** GM_xmlhttpRequest 兜底请求（绕过 CORS）*/
+    /** GM_xmlhttpRequest fallback for cross-origin requests.*/
     function gmGet(url) {
         return new Promise((resolve, reject) => {
             if (typeof GM_xmlhttpRequest !== 'function') return reject(new Error('无 GM_xmlhttpRequest'));
@@ -286,9 +295,9 @@
         });
     }
 
-    // ==================== 3. 字幕内容解析 / 格式转换 ====================
+    // ==================== 3. Subtitle parsing and conversion ====================
 
-    /** 获取字幕 JSON（优先页面 fetch，失败走 GM）*/
+    /** Fetch subtitle JSON using page fetch, then GM fallback.*/
     async function fetchSubtitleJson(rawUrl) {
         const url = normalizeUrl(rawUrl);
         const parsed = new URL(url);
@@ -296,12 +305,12 @@
         try {
             const res = await pageWindow.fetch(url, { credentials: 'omit' });
             if (res.ok) return await res.json();
-        } catch (e) { /* 走兜底 */ }
+        } catch (e) { /* Use fallback. */ }
         const text = await gmGet(url);
         return JSON.parse(text);
     }
 
-    /** 兼容多种结构的 body 提取 */
+    /** Extract body from supported JSON structures. */
     function pickBody(json) {
         if (!json) return null;
         if (Array.isArray(json.body)) return json.body;
@@ -309,7 +318,7 @@
         return null;
     }
 
-    /** 触发浏览器下载 */
+    /** Trigger a browser download. */
     function download(filename, text, withBOM) {
         const content = (withBOM ? '\ufeff' : '') + text;
         const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
@@ -324,7 +333,7 @@
         }, 1500);
     }
 
-    /** 是否 AI 字幕 */
+    /** Identify AI subtitle tracks. */
     function isAiSub(item) {
         return /\/ai_subtitle\//.test(item.subtitle_url || '') || /^ai-/i.test(item.lan || '');
     }
@@ -383,7 +392,7 @@
         };
     })();
 
-    const siteAdapter=location.hostname==='www.bilibili.com'?bilibiliAdapter:genericAdapter;
+    const siteAdapter=['www.bilibili.com','m.bilibili.com'].includes(location.hostname)?bilibiliAdapter:genericAdapter;
     function videoKey(){return siteAdapter.key();}
 
     // Vietnamese UI and timeline integration; subtitle core adapted from Tan-TanZi (MIT).
