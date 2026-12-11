@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web Voice-over Translator (Preview)
 // @namespace    https://github.com/nmd29io/web-voiceover-translator
-// @version      0.1.22
+// @version      0.1.23
 // @author       nmd29io
 // @description  Subtitle translation and synchronized voice-over for web videos.
 // @homepageURL  https://github.com/nmd29io/web-voiceover-translator-release
@@ -35,7 +35,7 @@
 
 (function () {
     'use strict';
-    const VERSION = '0.1.22';
+    const VERSION = '0.1.23';
 
     // With @grant, the script runs in an isolated sandbox.
     // Use unsafeWindow to access page data and hook fetch/XHR.
@@ -1113,131 +1113,56 @@
         installCustomProviderEditor();
         installCustomTtsEditor(voiceTest);
         const layout=installControlLayout({viewport:panelViewport,place:(x,y)=>{positionMoved=true;placePanel(x,y);},save:savePanelPosition});
-        let nativeButton=null, nativeMenu=null, nativeItem=null, nativeNav=null, playerRoot=null, lastAction=performance.now(), nativeOpen=false, nativePage='', nativeOriginal=new Map();
-        const nativeIds=[['source','Nguồn phụ đề'],['translate','Dịch thuật'],['engine','Giọng đọc'],['font','Kiểu phụ đề'],['sync','Đồng bộ'],['merge','Gộp cue'],['volume','Âm lượng TTS'],['buffer','Buffer'],['debug','Debug']];
-        const activity=()=>{lastAction=performance.now();if(!host.hasAttribute('data-wv-native'))host.style.opacity='1';};
-        function restoreNativeOriginal(){for(const [el,display] of nativeOriginal)el.style.display=display;nativeOriginal.clear();}
-        function removeNativeMenu(){restoreNativeOriginal();host.hidden=true;if(nativeNav?.contains(host))(playerRoot||document.body).append(host);nativeItem?.remove();nativeNav?.remove();nativeMenu=nativeItem=nativeNav=null;nativeOpen=false;nativePage='';nativeRefresh=[];layout.close();}
-        // Render the live settings model as light-DOM controls, without cloning IDs or handlers.
-        // Player-independent style sampling. Never clone event handlers, IDs or data attributes.
-        const visualProps=['fontFamily','fontSize','fontWeight','lineHeight','letterSpacing','color','backgroundColor','borderTopWidth','borderRightWidth','borderBottomWidth','borderLeftWidth','borderStyle','borderColor','borderRadius','paddingTop','paddingRight','paddingBottom','paddingLeft','boxShadow','gap','alignItems','justifyContent','textAlign','transition','accentColor'];
-        function sampleStyle(el){if(!el)return {};const s=getComputedStyle(el);return Object.fromEntries(visualProps.map(k=>[k,s[k]]));}
-        function sampleClass(el){return el?.getAttribute('class')||'';}
-        function visibleElement(el){if(!el?.isConnected||!el.getClientRects().length)return false;const s=getComputedStyle(el);return s.display!=='none'&&s.visibility!=='hidden';}
-        function ownUI(el){return !!el?.closest('[data-wv-ui]');}
-        function settingsAnchor(p){
-            if(!p)return null;
-            const candidates=[...p.querySelectorAll('button,[role="button"]')].filter(e=>!ownUI(e));
-            const score=e=>{const name=[e.getAttribute('aria-label'),e.title,e.getAttribute('data-tour'),e.getAttribute('data-testid'),e.getAttribute('data-plyr'),e.getAttribute('class'),e.querySelector('svg')?.getAttribute('class')].filter(Boolean).join(' ');return /settings|setting|cog|gear|设置|設定|cài đặt|paramètres|configuración|einstellungen/i.test(name)?(e.getAttribute('aria-label')||e.title?3:1):0;};
-            return candidates.map(e=>[e,score(e)]).filter(x=>x[1]>0).sort((a,b)=>b[1]-a[1])[0]?.[0]||null;
-        }
-        function discoverMenu(anchor,p){
-            if(!anchor)return null;
-            const controls=anchor.getAttribute('aria-controls');const linked=controls&&document.getElementById(controls);
-            if(linked&&p.contains(linked)&&visibleElement(linked)&&!ownUI(linked)&&linked.querySelectorAll('button,[role="menuitem"],[role="button"]').length>=2)return linked;
-            let node=anchor.parentElement;
-            for(let level=0;node&&level<3&&node!==p;level++,node=node.parentElement){
-                const candidates=[...node.querySelectorAll('div,section,ul,[role="menu"],[role="dialog"]')].filter(e=>{
-                    if(e.contains(anchor)||ownUI(e)||!visibleElement(e)||e.querySelector('video'))return false;
-                    const r=e.getBoundingClientRect(),s=getComputedStyle(e),count=[...e.querySelectorAll('button,[role="menuitem"],[role="button"]')].filter(b=>!ownUI(b)).length;
-                    return count>=2&&r.width>=120&&r.height>=45&&(/^(menu|dialog)$/.test(e.getAttribute('role')||'')||/^(absolute|fixed)$/.test(s.position));
-                });
-                if(candidates.length){const box=candidates[0];const child=[...box.children].find(e=>visibleElement(e)&&!ownUI(e)&&e.querySelectorAll('button,[role="menuitem"],[role="button"]').length>=2&&e.getBoundingClientRect().width>=box.getBoundingClientRect().width*.7);return child||box;}
-            }
-            return null;
-        }
-        function deriveTheme(menu,anchor){
-            const buttons=[...menu.querySelectorAll('button,[role="menuitem"],[role="button"]')].filter(e=>!ownUI(e)&&visibleElement(e));
-            const mw=menu.getBoundingClientRect().width;
-            const row=buttons.find(e=>e.getBoundingClientRect().width>=mw*.65&&e.textContent.trim().length>1)||buttons.find(e=>e.textContent.trim())||anchor;
-            const card=buttons.find(e=>{const r=e.getBoundingClientRect();return r.width>=mw*.35&&r.width<=mw*.62&&r.height>=45&&e.textContent.trim();});
-            const grid=card?.parentElement;const muted=(card||row)?.querySelector('span,small');
-            const selected=buttons.find(e=>e.getAttribute('aria-checked')==='true'||e.getAttribute('aria-selected')==='true'||e.getAttribute('data-state')==='checked');
-            const input=menu.querySelector('input:not([type=file]),select,textarea');
-            return {row:sampleClass(row),rowStyle:sampleStyle(row),card:sampleClass(card||row),cardStyle:sampleStyle(card||row),muted:sampleClass(muted),mutedStyle:sampleStyle(muted),grid:!!card,gridClass:sampleClass(grid),gridStyle:grid?{gap:getComputedStyle(grid).gap}: {},inputStyle:sampleStyle(input||row),accent: selected?getComputedStyle(selected).backgroundColor:getComputedStyle(anchor).color,selectedStyle:sampleStyle(selected)};
-        }
-        let theme=null,nativeRefresh=[];
-        function nativeElement(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text)e.textContent=text;return e;}
-        function styled(el,style){Object.assign(el.style,style||{});return el;}
-        function nativeRow(parent,label,action,value){
-            const b=styled(nativeElement('button',theme.row),theme.rowStyle);b.type='button';Object.assign(b.style,{display:'flex',width:'100%',alignItems:'center',justifyContent:'space-between',gap:theme.rowStyle.gap==='normal'?'8px':theme.rowStyle.gap||'8px',textAlign:'left'});
-            b.append(nativeElement('span','',label));if(value!==undefined)b.append(styled(nativeElement('span',theme.muted,value),theme.mutedStyle));
-            b.onclick=e=>{e.stopPropagation();action();};parent.append(b);return b;
-        }
-        function fieldLabel(el){
-            const label=el.closest('label');if(label){const copy=label.cloneNode(true);copy.querySelectorAll('input,select,textarea,output,button').forEach(x=>x.remove());const t=copy.textContent.trim();if(t)return t;}
-            return el.getAttribute('aria-label')||el.title||({tracks:'Nguồn phụ đề',engine:'Engine TTS',edgeVoice:'Giọng Edge',voices:'Giọng hệ thống',primaryProvider:'Provider chính',fallbackProvider:'Provider dự phòng',ttsVolume:'Âm lượng TTS',videoVolume:'Âm lượng video'}[el.id])||el.id||'Giá trị';
-        }
-        function nativeFieldTree(source,dest,page){
-            for(const el of source.children){
-                if(el.hidden||el.matches('[hidden],.rawMetric,style,script,#api')||el.id==='videoVolume'||(el.tagName==='LABEL'&&el.querySelector('#api,#videoVolume')))continue;
-                if(el.matches('input,select,textarea,button')){
-                    const label=fieldLabel(el);
-                    if(el.tagName==='SELECT'){
-                        const b=nativeRow(dest,label,()=>showNativePage(page+'::'+el.id),'');const v=b.lastElementChild;
-                        const sync=()=>{v.textContent=(el.selectedOptions[0]?.textContent||'Chưa chọn')+' ›';b.disabled=el.disabled;b.hidden=el.hidden;};nativeRefresh.push(sync);sync();
-                    }else if(el.type==='checkbox'){
-                        const b=nativeRow(dest,label,()=>{el.click();sync();});b.setAttribute('role','switch');const pill=nativeElement('span');pill.style.cssText='width:36px;height:20px;border-radius:12px;position:relative;flex:none';const dot=nativeElement('span');dot.style.cssText='position:absolute;width:16px;height:16px;border-radius:50%;background:white;top:2px;transition:left .15s';pill.append(dot);b.append(pill);
-                        const sync=()=>{b.setAttribute('aria-checked',String(el.checked));pill.style.background=el.checked?(theme.accent||'currentColor'):'rgba(127,127,127,.35)';dot.style.left=el.checked?'18px':'2px';b.disabled=el.disabled;};nativeRefresh.push(sync);sync();
-                    }else if(el.tagName==='BUTTON'){
-                        const b=nativeRow(dest,el.textContent.trim()||label,()=>{el.click();},'');const sync=()=>{b.disabled=el.disabled;b.hidden=el.hidden;};nativeRefresh.push(sync);sync();
-                    }else{
-                        const wrap=nativeElement('label');Object.assign(wrap.style,{display:'flex',flexDirection:'column',gap:'4px',padding:'4px'});wrap.append(nativeElement('span',theme.muted,label));const input=document.createElement(el.tagName.toLowerCase());if(el.tagName==='INPUT'){input.type=el.type;for(const attr of ['min','max','step','placeholder'])if(el.hasAttribute(attr))input.setAttribute(attr,el.getAttribute(attr));}else input.rows=el.rows||4;
-                        styled(input,theme.inputStyle);Object.assign(input.style,{width:'100%',boxSizing:'border-box',color:'inherit',accentColor:theme.accent||'auto'});input.value=el.value;input.oninput=()=>{el.value=input.value;el.dispatchEvent(new Event('input',{bubbles:true}));};input.onchange=()=>{el.value=input.value;el.dispatchEvent(new Event('change',{bubbles:true}));};wrap.append(input);dest.append(wrap);nativeRefresh.push(()=>{if(document.activeElement!==input)input.value=el.value;input.disabled=el.disabled;});
-                    }
-                }else if(el.tagName==='LABEL'){nativeFieldTree(el,dest,page);}
-                else if(el.tagName==='DETAILS'){
-                    const d=styled(nativeElement('details'),theme.cardStyle);const title=el.querySelector(':scope > summary');d.append(styled(nativeElement('summary','',title?.textContent||'Chi tiết'),{cursor:'pointer',fontWeight:theme.rowStyle.fontWeight}));nativeFieldTree(el,d,page);dest.append(d);
-                }else if(el.tagName==='SUMMARY')continue;
-                else if(el.matches('small,pre,output')||el.classList.contains('metrics')){
-                    const out=nativeElement(el.tagName==='PRE'?'pre':'div',theme.muted);out.style.whiteSpace='pre-wrap';out.style.overflowWrap='anywhere';dest.append(out);const sync=()=>{const t=el.innerText||el.textContent;if(out.textContent!==t)out.textContent=t;out.hidden=!t;};nativeRefresh.push(sync);sync();
-                }else if(el.tagName==='B'||el.classList.contains('sectionTitle'))dest.append(nativeElement('div',theme.muted,el.textContent));
-                else if(el.children.length)nativeFieldTree(el,dest,page);
-            }
-        }
-        function showNativePage(id){
-            if(!nativeMenu||!nativeNav)return;
-            host.hidden=true;layout.close();if(nativeNav.contains(host))(playerRoot||document.body).append(host);
-            nativeNav.replaceChildren();nativeRefresh=[];nativePage=id;
-            nativeOpen=id!=='settings';
-            if(!nativeOpen){restoreNativeOriginal();nativeItem.hidden=false;nativeItem.style.setProperty('display','flex');nativeNav.hidden=true;nativeNav.style.display='none';nativeMenu.scrollTop=0;return;}
-            for(const el of nativeMenu.children){if(el===nativeItem||el===nativeNav)continue;if(!nativeOriginal.has(el))nativeOriginal.set(el,el.style.display);el.style.display='none';}
-            nativeItem.hidden=true;nativeItem.style.setProperty('display','none','important');nativeNav.hidden=false;nativeNav.style.display='flex';
-            const [page,field]=id.split('::'),title=page==='home'?'Web Voice-over':nativeIds.find(x=>x[0]===page)?.[1]||'Web Voice-over';
-            const back=nativeRow(nativeNav,'‹  '+(field?fieldLabel($(field)||document.createElement('select')):title),()=>showNativePage(field?page:page==='home'?'settings':'home'));back.setAttribute('aria-label','Quay lại');back.style.justifyContent='flex-start';
-            if(page==='home'){
-                const grid=styled(nativeElement('div',theme.grid?theme.gridClass:''),theme.gridStyle);Object.assign(grid.style,{display:theme.grid?'grid':'flex',gridTemplateColumns:theme.grid?'repeat(2,minmax(0,1fr))':'',flexDirection:'column',gap:theme.gridStyle.gap||'6px'});nativeNav.append(grid);
-                for(const [key,label] of [['tts','TTS'],['source','Nguồn phụ đề'],['translate','Dịch thuật'],['engine','Giọng đọc']]){
-                    const card=styled(nativeElement('button',theme.card),theme.cardStyle);Object.assign(card.style,{display:'flex',flexDirection:theme.grid?'column':'row',justifyContent:'space-between',alignItems:theme.grid?'flex-start':'center',minWidth:'0',textAlign:'left'});card.type='button';card.append(nativeElement('span',theme.muted,label.toUpperCase()));const value=nativeElement('strong');card.append(value);card.onclick=e=>{e.stopPropagation();if(key==='tts')$('ttsToggle').click();else showNativePage(key);};grid.append(card);const sync=()=>{value.textContent=key==='tts'?(enabled?'Bật':'Tắt'):layout.value(key)||'Chưa chọn';};nativeRefresh.push(sync);sync();
-                }
-                for(const [key,label] of nativeIds.filter(x=>!['source','translate','engine'].includes(x[0])))nativeRow(nativeNav,label,()=>showNativePage(key),'›');
-            }else if(field){
-                const el=$(field);if(el?.tagName==='SELECT'){for(const opt of el.options){const b=nativeRow(nativeNav,opt.textContent,()=>{el.value=opt.value;el.dispatchEvent(new Event('change',{bubbles:true}));showNativePage(page);},opt.selected?'✓':'');b.disabled=opt.disabled;if(opt.selected){if(theme.selectedStyle.backgroundColor)b.style.backgroundColor=theme.selectedStyle.backgroundColor;else b.style.outline='1px solid currentColor';}}}
-            }else{
-                layout.open(page);const source=layout.fields(page);if(source)nativeFieldTree(source,nativeNav,page);if(page==='source'){const note=nativeElement('div',theme.muted);nativeNav.prepend(note);nativeRefresh.push(()=>{note.textContent=$('status').textContent;});note.textContent=$('status').textContent;}
-            }
-            nativeMenu.scrollTop=0;
-        }
+        // Prefer supported player extension APIs. Do not infer or rewrite arbitrary site menus.
+        let playerRoot=null, lastAction=performance.now(), apiMount=null, nextApiProbe=0, settingsVisible=false;
+        const activity=()=>{lastAction=performance.now();host.style.opacity='1';host.style.pointerEvents='auto';};
+        const uiAdapterRegistry=[
+            {id:'videojs',detect(v,p){
+                const lib=pageWindow.videojs;if(!lib||typeof lib.getPlayers!=='function')return null;
+                return Object.values(lib.getPlayers()).find(x=>x&&typeof x.el==='function'&&x.el()?.contains(v)&&x.getChild?.('ControlBar'))||null;
+            },mount(instance,actions){
+                const bar=instance.getChild('ControlBar');const button=bar.addChild('Button',{controlText:'Web Voice-over TTS'});const menu=bar.addChild('Button',{controlText:'Web Voice-over settings'});
+                button.el().appendChild(document.createTextNode('WV'));menu.el().appendChild(document.createTextNode('⚙'));button.on('click',actions.toggle);menu.on('click',actions.settings);
+                return {sync(on){button.el()?.setAttribute('aria-pressed',String(on));button.el()?.classList.toggle('wv-active',on);if(button.el())button.el().style.color=on?'#65e6a5':'';},dispose(){for(const item of [button,menu])try{bar.removeChild(item);item.dispose();}catch{}}};
+            }},
+            {id:'artplayer',detect(v,p){
+                const list=pageWindow.Artplayer?.instances;if(!Array.isArray(list))return null;
+                return list.find(x=>x?.video===v&&typeof x.controls?.add==='function'&&typeof x.controls?.remove==='function')||null;
+            },mount(instance,actions){
+                const name='web-voiceover',settingsName='web-voiceover-settings';let button=null;
+                try{instance.controls.add({name,position:'right',html:'WV',tooltip:'Web Voice-over TTS',click:actions.toggle,mounted(el){button=el;}});
+                    instance.controls.add({name:settingsName,position:'right',html:'⚙',tooltip:'Web Voice-over settings',click:actions.settings});
+                }catch(e){try{instance.controls.remove(name);instance.controls.remove(settingsName);}catch{}throw e;}
+                return {sync(on){if(button){button.setAttribute('aria-pressed',String(on));button.style.color=on?'#65e6a5':'';}},dispose(){try{instance.controls.remove(name);instance.controls.remove(settingsName);}catch{}}};
+            }}
+        ];
+        function disposeApi(){try{apiMount?.handle.dispose();}catch{}apiMount=null;settingsVisible=false;layout.close();}
         function mountNativeUI(){
             const p=findPlayerContainer(video);
-            if(p!==playerRoot){if(playerRoot){playerRoot.removeEventListener('pointermove',activity);playerRoot.removeEventListener('pointerdown',activity);}playerRoot=p;nativeButton?.remove();nativeButton=null;removeNativeMenu();if(p){p.addEventListener('pointermove',activity,{passive:true});p.addEventListener('pointerdown',activity,{passive:true});}activity();}
-            if(!p){host.hidden=true;return;}
-            const anchor=settingsAnchor(p);
-            if(anchor){
-                host.setAttribute('data-wv-native','');host.style.opacity='1';host.style.pointerEvents='auto';
-                if(!nativeButton?.isConnected||nativeButton.parentElement!==anchor.parentElement){nativeButton?.remove();nativeButton=document.createElement('button');nativeButton.type='button';nativeButton.dataset.wvUi='button';nativeButton.className=sampleClass(anchor);styled(nativeButton,sampleStyle(anchor));nativeButton.textContent='WV';nativeButton.title='Web Voice-over TTS';nativeButton.onclick=e=>{e.stopPropagation();$('ttsToggle').click();};anchor.before(nativeButton);}
-                nativeButton.style.color=enabled?'#65e6a5':'';nativeButton.setAttribute('aria-pressed',String(enabled));
-                const menu=nativeMenu&&nativeMenu.isConnected&&p.contains(nativeMenu)&&visibleElement(nativeMenu)?nativeMenu:discoverMenu(anchor,p);
-                if(menu!==nativeMenu||(menu&&!nativeItem?.isConnected)){removeNativeMenu();nativeMenu=menu;if(menu){nativeItem=document.createElement('button');nativeItem.type='button';theme=deriveTheme(menu,anchor);nativeItem.dataset.wvUi='entry';nativeItem.className=theme.row;styled(nativeItem,theme.rowStyle);Object.assign(nativeItem.style,{display:'flex',width:'100%',justifyContent:'space-between',alignItems:'center'});nativeItem.append(nativeElement('span','','Web Voice-over'),nativeElement('span',theme.muted,'›'));nativeNav=document.createElement('div');nativeNav.dataset.wvUi='page';Object.assign(nativeNav.style,{display:'flex',flexDirection:'column',gap:theme.gridStyle.gap||'4px'});nativeNav.hidden=true;nativeNav.style.display='none';nativeItem.onclick=e=>{e.stopPropagation();showNativePage('home');};menu.prepend(nativeItem,nativeNav);}}
-                if(nativeOpen&&nativeMenu){for(const sync of nativeRefresh)try{sync();}catch{}for(const el of nativeMenu.children){if(el===nativeItem||el===nativeNav)continue;if(!nativeOriginal.has(el))nativeOriginal.set(el,el.style.display);el.style.display='none';}}
-                if(!nativeOpen){host.hidden=true;if(host.parentElement!==p)p.append(host);}host.style.position='static';host.style.width='100%';if(menu)return; // Keep overlay available until a settings menu has been identified.
+            if(p!==playerRoot){
+                if(playerRoot){playerRoot.removeEventListener('pointermove',activity);playerRoot.removeEventListener('pointerdown',activity);}
+                disposeApi();playerRoot=p;nextApiProbe=0;
+                if(p){p.addEventListener('pointermove',activity,{passive:true});p.addEventListener('pointerdown',activity,{passive:true});}activity();
             }
-            if(!anchor){nativeButton?.remove();nativeButton=null;}if(nativeMenu)removeNativeMenu();
-            const wasNative=host.hasAttribute('data-wv-native');host.removeAttribute('data-wv-native');host.hidden=false;host.style.position='fixed';host.style.width='max-content';host.style.maxWidth='100%';
+            if(!p){host.hidden=true;return;}
+            if(apiMount&&(apiMount.video!==video||!p.isConnected))disposeApi();
+            if(!apiMount&&performance.now()>=nextApiProbe){
+                nextApiProbe=performance.now()+3000;
+                for(const adapter of uiAdapterRegistry){
+                    try{const instance=adapter.detect(video,p);if(!instance)continue;
+                        const handle=adapter.mount(instance,{toggle:()=>{$('ttsToggle').click();apiMount?.handle.sync(enabled);},settings:()=>{settingsVisible=!settingsVisible;activity();if(!settingsVisible)layout.close();mountNativeUI();}});
+                        apiMount={id:adapter.id,instance,handle,video};break;
+                    }catch(e){console.debug('[WV] UI adapter unavailable',adapter.id,e);}
+                }
+            }
+            host.removeAttribute('data-wv-native');
+            host.dataset.wvUiAdapter=apiMount?.id||'overlay';
+            if(apiMount){try{apiMount.handle.sync(enabled);}catch{disposeApi();}if(apiMount&&!settingsVisible){host.hidden=true;return;}}
+            host.hidden=false;host.style.position='fixed';host.style.width='max-content';host.style.maxWidth='100%';
             if(host.parentElement!==p){p.append(host);const r=p.getBoundingClientRect();placePanel(r.right-host.offsetWidth-5,r.top+5);}
-            else if(wasNative){const r=p.getBoundingClientRect();placePanel(r.right-host.offsetWidth-5,r.top+5);}
             const r=host.getBoundingClientRect();placePanel(r.left,r.top);
-            const idle=!video.paused&&!layout.busy()&&performance.now()-lastAction>2500;host.style.opacity=idle?'0':'1';host.style.pointerEvents=idle?'none':'auto';host.style.transition='opacity 180ms';
+            const idle=!apiMount&&!video.paused&&!layout.busy()&&performance.now()-lastAction>2500;
+            host.style.opacity=idle?'0':'1';host.style.pointerEvents=idle?'none':'auto';host.style.transition='opacity 180ms';
         }
         document.addEventListener('fullscreenchange',mountNativeUI);
         window.addEventListener('scroll',mountNativeUI,{passive:true});
