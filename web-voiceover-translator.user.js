@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web Voice-over Translator (Preview)
 // @namespace    https://github.com/nmd29io/web-voiceover-translator
-// @version      0.1.16
+// @version      0.1.17
 // @author       nmd29io
 // @description  Subtitle translation and synchronized voice-over for web videos.
 // @homepageURL  https://github.com/nmd29io/web-voiceover-translator-release
@@ -36,7 +36,7 @@
 
 (function () {
     'use strict';
-    const VERSION = '0.1.16';
+    const VERSION = '0.1.17';
 
     // With @grant, the script runs in an isolated sandbox.
     // Use unsafeWindow to access page data and hook fetch/XHR.
@@ -801,7 +801,7 @@
     }
     const events={volumechange:onVideoVolumeChange,timeupdate:()=>{renderVideoControls();wake();},durationchange:renderVideoControls,loadedmetadata:renderVideoControls,play:renderVideoControls,ratechange:onVideoRateChange,pause:()=>{renderVideoControls();if(utterance&&!hold)synth.pause();if(audioPlayer&&!hold)audioPlayer.pause();},playing:()=>{buffering=false;hold=null;if(utterance)synth.resume();if(audioPlayer)audioPlayer.play().catch(()=>{});},waiting:()=>{buffering=true;if(utterance&&!hold)synth.pause();if(audioPlayer&&!hold)audioPlayer.pause();},seeking:()=>{invalidateTranslation();stop(false);reposition();},seeked:()=>{buffering=false;reposition();},ended:()=>{stop(false);renderVideoControls();}};
     // Flat control registry: move existing live DOM fields, never clone handlers.
-    function installControlLayout(){
+    function installControlLayout(position){
         const section=root.querySelector('section'),bar=root.querySelector('header'),body=$('body'),collapse=$('collapse');
         const pane=n=>root.querySelector('[data-pane="'+n+'"]');
         const label=id=>$(id).closest('label')||$(id);
@@ -809,15 +809,16 @@
         const iconPaths={play:'m8 5 12 7-12 7z',pause:'M9 5v14M15 5v14',cc:'M3 4h18v16H3zM10 9a3 3 0 1 0 0 6m8-6a3 3 0 1 0 0 6',speed:'M4 18a9 9 0 1 1 16 0zM12 14l5-5',volume:'M4 5h16M4 12h16M4 19h16M8 3v4m8 3v4m-5 3v4',time:'M12 3a9 9 0 1 0 .01 0M12 6v6l4 2',tts:'M3 9v6h4l5 4V5L7 9H3zm13-1q6 4 0 8',mute:'M3 9v6h4l5 4V5L7 9H3zm13 0 6 6m0-6-6 6',source:'M5 3h10l4 4v14H5zM8 11h8M8 15h8',engine:'M3 11v2m4-6v10m5-14v18m5-14v10m4-6v2',translate:'M3 5h12M9 2v3m3 0q-1 9-9 12M5 7q3 7 10 10m0 4 4-10 4 10m-7-3h6',font:'M3 5h18M12 5v15M8 20h8',sync:'M4 7h16l-4-4M20 17H4l4 4',merge:'M4 5h5l9 14m-14 0h5L18 5m-5 0h5v5m-5 9h5v-5',buffer:'M3 4h18v5H3zM3 15h18v5H3z',debug:'M8 8h8v10H8zM4 9l4 2m8 0 4-2M4 16h4m8 0h4M9 8V5m6 3V5',settings:'M10 2h4l.7 3 2 .9 2.7-1.2 2 3.5-2.3 2v2.3l2.3 2-2 3.5-2.7-1.2-2 .9-.7 3h-4l-.7-3-2-.9-2.7 1.2-2-3.5 2.3-2v-2.3l-2.3-2 2-3.5 2.7 1.2 2-.9zM15 11.5a3 3 0 1 0-6 0 3 3 0 1 0 6 0',right:'m9 6 6 6-6 6',left:'m15 6-6 6 6 6',close:'m6 6 12 12M18 6 6 18',plus:'M12 5v14M5 12h14'};
         const svg=id=>'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+iconPaths[id]+'"/></svg>';
         const defs={play:'Phát video',cc:'Bật/tắt phụ đề',speed:'Tốc độ video',volume:'Âm lượng',time:'Thời gian video',tts:'Bật/tắt TTS',source:'Nguồn phụ đề',engine:'Giọng đọc',translate:'Dịch thuật',font:'Kiểu phụ đề',sync:'Đồng bộ TTS',merge:'Xử lý phụ đề',buffer:'Buffer',debug:'Debug'};
-        const keys=Object.keys(defs),defaults={quick:['play','speed','time','volume','tts','cc'],grid:['source','font','merge','translate','engine','sync','buffer','debug'],hidden:[],cols:2,direction:'auto',uiHidden:false};
+        const keys=Object.keys(defs),defaults={quick:['play','speed','time','volume','tts','cc'],grid:['source','font','merge','translate','engine','sync','buffer','debug'],hidden:[],cols:2,direction:'auto',uiHidden:false,dockSide:'',restoreX:null};
         const key='wv-control-layout-v1';
         let config=JSON.parse(JSON.stringify(defaults)),editing=false,activePanel='',drag=null,ghost=null,ignore=0,holdTimer=0,menuId='',lastSide='right';
-        try{const saved=JSON.parse(localStorage.getItem(key)||'null');if(saved){const seen=new Set();for(const zone of ['quick','grid','hidden'])config[zone]=(Array.isArray(saved[zone])?saved[zone]:defaults[zone]).filter(id=>keys.includes(id)&&!seen.has(id)&&(seen.add(id),true));for(const id of keys)if(!seen.has(id))config.grid.push(id);config.cols=Math.max(1,Math.min(6,Math.round(Number(saved.cols)||2)));config.direction=['auto','up','down'].includes(saved.direction)?saved.direction:'auto';config.uiHidden=saved.uiHidden===true;for(const [zone,legacy] of Object.entries({quick:['speed','volume','time','tts','play','cc'],grid:['source','engine','translate','font','sync','merge','buffer','debug']})){if(JSON.stringify(config[zone])===JSON.stringify(legacy))config[zone]=[...defaults[zone]];}}}catch{}
+        try{const saved=JSON.parse(localStorage.getItem(key)||'null');if(saved){const seen=new Set();for(const zone of ['quick','grid','hidden'])config[zone]=(Array.isArray(saved[zone])?saved[zone]:defaults[zone]).filter(id=>keys.includes(id)&&!seen.has(id)&&(seen.add(id),true));for(const id of keys)if(!seen.has(id))config.grid.push(id);config.cols=Math.max(1,Math.min(6,Math.round(Number(saved.cols)||2)));config.direction=['auto','up','down'].includes(saved.direction)?saved.direction:'auto';config.uiHidden=saved.uiHidden===true;config.dockSide=['left','right'].includes(saved.dockSide)?saved.dockSide:'';config.restoreX=Number.isFinite(saved.restoreX)?saved.restoreX:null;for(const [zone,legacy] of Object.entries({quick:['speed','volume','time','tts','play','cc'],grid:['source','engine','translate','font','sync','merge','buffer','debug']})){if(JSON.stringify(config[zone])===JSON.stringify(legacy))config[zone]=[...defaults[zone]];}}}catch{}
         const save=()=>{try{localStorage.setItem(key,JSON.stringify(config));}catch{}};
         const style=make('style');style.textContent=`
         section,section.collapsed{position:relative;width:max-content;max-width:calc(100vw - 16px);max-height:none;overflow:visible;padding:4px;box-sizing:border-box}header{gap:3px;justify-content:flex-start;flex-wrap:wrap;min-height:30px;touch-action:none}
         section.wvMinimized{padding:0!important;background:transparent!important;border:0!important;box-shadow:none!important;border-radius:0!important}section.wvMinimized header{min-height:0;padding:0;gap:0;background:transparent!important;border:0;box-shadow:none}section.wvMinimized .wvVisibility{width:30px;min-width:30px;height:30px;padding:0;margin:0;border:1px solid #414650;border-radius:7px;box-sizing:border-box;box-shadow:0 2px 5px #0003;display:grid;place-items:center}#collapse{display:none!important}header .wvQuick{display:flex;flex:0 1 auto;flex-wrap:wrap;gap:3px;align-items:center;min-width:0;min-height:30px}
         .wvQuick button,.wvEdit,.wvVisibility,#collapse{margin:0;height:30px;min-width:30px;padding:3px 5px;background:#292d35;border:1px solid #414650;border-radius:5px;touch-action:none}
+        .wvGrip{display:none;touch-action:none;user-select:none;flex:none;width:22px;height:34px;min-width:22px;align-items:center;justify-content:center;padding:0;margin:0;border:0;background:transparent;color:#aeb6c2;cursor:grab;font-size:20px;line-height:1} .wvGrip[hidden],.wvQuick[hidden],.wvEdit[hidden],.wvMenu[hidden]{display:none!important} @media (any-pointer:coarse){.wvGrip:not([hidden]){display:flex}section:not(.wvMinimized){padding:3px;max-width:calc(100vw - 8px)}header,.wvQuick{gap:2px!important}.wvQuick button,.wvEdit,.wvVisibility{padding:3px;min-width:28px}} section.wvMinimized .wvVisibility{width:24px;min-width:24px;height:38px}section.wvMinimized[data-dock=left] .wvVisibility{border-radius:0 7px 7px 0}section.wvMinimized[data-dock=right] .wvVisibility{border-radius:7px 0 0 7px}
         .wvQuick button.on{background:#14566c;color:#c5f0ff}.wvQuick button[data-id=tts].on{background:#173d30;color:#65e6a5}
         .wvQuick svg,.wvTile svg,.wvEdit svg,.wvVisibility svg,.wvClose svg{width:17px;height:17px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;vertical-align:middle;pointer-events:none}
         #body{position:absolute;z-index:4;width:min(420px,calc(100vw - 16px));box-sizing:border-box;overflow:auto;min-height:0;overscroll-behavior:contain;background:#191b20;border:1px solid #414650;border-radius:7px;padding:5px;box-shadow:0 4px 18px #0005}#body>*{flex:none}.wvGrid{display:grid;gap:3px;margin:3px 0;min-height:20px}
@@ -835,7 +836,7 @@
         const quickBox=make('div','wvQuick');quickBox.dataset.zone='quick';
         const editButton=make('button','wvEdit');editButton.innerHTML=svg('settings');editButton.title='Tùy chỉnh Control';editButton.setAttribute('aria-label',editButton.title);
         bar.querySelector('b')?.remove();stash.append($('ttsToggle'),$('videoPlay'),$('captionToggle'),$('videoTime'));
-        const visibility=make('button','wvVisibility');visibility.type='button';const menu=make('div','wvMenu');menu.hidden=true;root.append(menu);bar.prepend(quickBox,editButton);bar.append(visibility);
+        const visibility=make('button','wvVisibility');visibility.type='button';const menu=make('div','wvMenu');menu.hidden=true;root.append(menu);const grip=make('button','wvGrip','⠿');grip.type='button';grip.title='Kéo để di chuyển';grip.setAttribute('aria-label',grip.title);bar.prepend(grip,quickBox,editButton);bar.append(visibility);
         const originalNav=root.querySelector('.tabbar');originalNav.hidden=true;
         const gridBox=make('div','wvGrid');gridBox.dataset.zone='grid';
         const hiddenBox=make('div','wvGrid wvHidden');hiddenBox.dataset.zone='hidden';
@@ -864,7 +865,7 @@
         function move(id,zone,target){if(target===id)return;for(const z of ['quick','grid','hidden'])config[z]=config[z].filter(x=>x!==id);const a=config[zone],i=a.indexOf(target);a.splice(i<0?a.length:i,0,id);save();}
         function activate(id){const direct={play:'videoPlay',cc:'captionToggle',tts:'ttsToggle'}[id];if(direct){$(direct).click();refresh();return;}if(!contents[id])return;activePanel=activePanel===id?'':id;render();}
         function placeGrid(){
-            const sr=section.getBoundingClientRect();lastSide=sr.left+sr.width/2<innerWidth/2?'left':'right';const arrowPath=visibility.querySelector('path');if(config.uiHidden){const arrowName=lastSide==='right'?'left':'right';if(arrowPath&&arrowPath.getAttribute('d')!==iconPaths[arrowName])arrowPath.setAttribute('d',iconPaths[arrowName]);}
+            const sr=section.getBoundingClientRect();lastSide=config.uiHidden&&config.dockSide?config.dockSide:(sr.left+sr.width/2<position.viewport().left+position.viewport().width/2?'left':'right');const arrowPath=visibility.querySelector('path');if(config.uiHidden){const arrowName=lastSide==='right'?'left':'right';if(arrowPath&&arrowPath.getAttribute('d')!==iconPaths[arrowName])arrowPath.setAttribute('d',iconPaths[arrowName]);}
             if(config.uiHidden)return;
             const r=section.getBoundingClientRect(),w=Math.min(420,innerWidth-16),above=r.top-8,below=innerHeight-r.bottom-8;
             const up=config.direction==='up'||(config.direction==='auto'&&above>=below);
@@ -882,8 +883,21 @@
             collapse.setAttribute('aria-label',collapse.title);
         }
         function refresh(){placeGrid();for(const e of [...quickBox.children,...gridBox.children])updateTile(e);if(activePanel==='time'){seekText.textContent=$('videoTime').textContent;seek.disabled=!video||!Number.isFinite(video.duration);if(!seek.disabled){seek.max=String(video.duration);if(root.activeElement!==seek)seek.value=String(video.currentTime);}}}
-        function render(){section.classList.toggle('wvMinimized',config.uiHidden);quickBox.hidden=editButton.hidden=config.uiHidden;collapse.hidden=true;visibility.innerHTML=svg(config.uiHidden?'left':'right');visibility.title=config.uiHidden?'Hiện Quick Settings':'Mở / thu gọn · Giữ để ẩn';visibility.setAttribute('aria-expanded',String(!config.uiHidden&&collapse.getAttribute('aria-expanded')==='true'));visibility.setAttribute('aria-label',visibility.title);if(config.uiHidden){body.hidden=true;panel.hidden=true;}else body.hidden=collapse.getAttribute('aria-expanded')!=='true';bar.dataset.editing=String(editing);section.classList.toggle('wvEditing',editing);editButton.classList.toggle('on',editing);quickBox.replaceChildren(...config.quick.map(id=>tile(id,'quick')));gridBox.style.gridTemplateColumns=hiddenBox.style.gridTemplateColumns='repeat('+config.cols+',minmax(0,1fr))';gridBox.replaceChildren(...config.grid.map(id=>tile(id,'grid')));hiddenBox.replaceChildren(...(editing?config.hidden.map(id=>tile(id,'hidden')):[]));editor.hidden=resetRow.hidden=!editing;hiddenLabel.hidden=hiddenBox.hidden=!editing;hiddenLabel.textContent='Đã ẩn ('+config.hidden.length+')';cols.value=String(config.cols);direction.value=config.direction;panel.hidden=config.uiHidden||editing||!activePanel;for(const [id,p] of Object.entries(contents))p.hidden=id!==activePanel||editing;panelTitle.textContent=defs[activePanel]||'';panel.setAttribute('aria-label',panelTitle.textContent||'Cài đặt Control');footer.hidden=editing;if(activePanel==='debug')renderInspector();if(activePanel==='buffer'||activePanel==='debug')renderMetrics();refresh();}
-        function toggleVisibility(){const host=root.host,before=host.getBoundingClientRect(),side=before.left+before.width/2<innerWidth/2?'left':'right';const edge=side==='right'?before.right:before.left;config.uiHidden=!config.uiHidden;editing=false;activePanel='';closeMenu();save();render();const r=host.getBoundingClientRect();const x=side==='right'?edge-r.width:edge;host.style.left=Math.max(0,Math.min(innerWidth-r.width,x))+'px';host.style.top=Math.max(0,Math.min(innerHeight-r.height,before.top))+'px';host.style.right='auto';host.style.bottom='auto';const pos=host.getBoundingClientRect();try{localStorage.setItem('bili-ai-panel-position',JSON.stringify({x:pos.left,y:pos.top}));}catch{}placeGrid();}
+        function render(){section.classList.toggle('wvMinimized',config.uiHidden);grip.hidden=quickBox.hidden=editButton.hidden=config.uiHidden;section.dataset.dock=config.uiHidden?config.dockSide:'';root.host.dataset.wvDock=config.uiHidden?config.dockSide:'';collapse.hidden=true;visibility.innerHTML=svg(config.uiHidden?'left':'right');visibility.title=config.uiHidden?'Hiện Quick Settings':'Mở / thu gọn · Giữ để ẩn';visibility.setAttribute('aria-expanded',String(!config.uiHidden&&collapse.getAttribute('aria-expanded')==='true'));visibility.setAttribute('aria-label',visibility.title);if(config.uiHidden){body.hidden=true;panel.hidden=true;}else body.hidden=collapse.getAttribute('aria-expanded')!=='true';bar.dataset.editing=String(editing);section.classList.toggle('wvEditing',editing);editButton.classList.toggle('on',editing);quickBox.replaceChildren(...config.quick.map(id=>tile(id,'quick')));gridBox.style.gridTemplateColumns=hiddenBox.style.gridTemplateColumns='repeat('+config.cols+',minmax(0,1fr))';gridBox.replaceChildren(...config.grid.map(id=>tile(id,'grid')));hiddenBox.replaceChildren(...(editing?config.hidden.map(id=>tile(id,'hidden')):[]));editor.hidden=resetRow.hidden=!editing;hiddenLabel.hidden=hiddenBox.hidden=!editing;hiddenLabel.textContent='Đã ẩn ('+config.hidden.length+')';cols.value=String(config.cols);direction.value=config.direction;panel.hidden=config.uiHidden||editing||!activePanel;for(const [id,p] of Object.entries(contents))p.hidden=id!==activePanel||editing;panelTitle.textContent=defs[activePanel]||'';panel.setAttribute('aria-label',panelTitle.textContent||'Cài đặt Control');footer.hidden=editing;if(activePanel==='debug')renderInspector();if(activePanel==='buffer'||activePanel==='debug')renderMetrics();refresh();}
+        function dockToEdge(animate=false,previous=null){
+            if(!config.uiHidden)return;
+            const host=root.host,b=position.viewport(),r=host.getBoundingClientRect();
+            if(!config.dockSide)config.dockSide=r.left+r.width/2<b.left+b.width/2?'left':'right';
+            section.dataset.dock=host.dataset.wvDock=config.dockSide;
+            position.place(config.dockSide==='left'?b.left:b.left+b.width-r.width,r.top);
+            position.save();save();placeGrid();
+            if(animate&&previous&&!matchMedia('(prefers-reduced-motion: reduce)').matches){const n=host.getBoundingClientRect();section.animate?.([{transform:'translateX('+(previous.left-n.left)+'px)'},{transform:'translateX(0)'}],{duration:180,easing:'ease-out'});}
+        }
+        function toggleVisibility(){
+            const host=root.host,before=host.getBoundingClientRect(),b=position.viewport();
+            if(!config.uiHidden){config.dockSide=before.left+before.width/2<b.left+b.width/2?'left':'right';config.restoreX=before.left;config.uiHidden=true;editing=false;activePanel='';closeMenu();save();render();dockToEdge(true,before);}
+            else{config.uiHidden=false;editing=false;activePanel='';closeMenu();const x=config.restoreX;save();render();const r=host.getBoundingClientRect();position.place(Number.isFinite(x)?x:(config.dockSide==='left'?b.left:b.left+b.width-r.width),before.top);position.save();placeGrid();}
+        }
         // Tap toggles the grid, hold hides the UI, and movement remains panel drag.
         let togglePress=null,toggleTimer=0,toggleIgnore=0;
         function clearToggle(){clearTimeout(toggleTimer);toggleTimer=0;togglePress=null;}
@@ -899,7 +913,7 @@
         collapse.addEventListener('click',()=>{editing=false;activePanel='';render();});
         document.addEventListener('pointerdown',e=>{if(!activePanel||editing)return;const path=e.composedPath();if(path.includes(panel)||path.includes(section))return;activePanel='';render();},true);
         document.addEventListener('keydown',e=>{if(e.key==='Escape'&&activePanel){activePanel='';render();e.stopPropagation();}},true);
-        window.addEventListener('resize',placeGrid);bar.addEventListener('pointermove',()=>requestAnimationFrame(placeGrid));
+        function onViewportChange(){if(config.uiHidden)dockToEdge();else placeGrid();}window.addEventListener('resize',onViewportChange);window.visualViewport?.addEventListener('resize',onViewportChange);window.visualViewport?.addEventListener('scroll',onViewportChange);bar.addEventListener('pointermove',()=>requestAnimationFrame(placeGrid));
         function closeMenu(){menu.hidden=true;menuId='';}
         function showMenu(id,x,y){closeMenu();menuId=id;const zone=['quick','grid','hidden'].find(z=>config[z].includes(id));menu.replaceChildren();const options=zone==='hidden'?[['Khôi phục','grid']]:[[zone==='quick'?'Bỏ ghim':'Ghim lên Quick Settings',zone==='quick'?'grid':'quick'],['Ẩn Control','hidden']];for(const [title,to] of options){const b=make('button','',title);b.onclick=()=>{move(id,to);closeMenu();render();};menu.append(b);}menu.hidden=false;const r=menu.getBoundingClientRect();menu.style.left=Math.max(4,Math.min(innerWidth-r.width-4,x))+'px';menu.style.top=Math.max(4,Math.min(innerHeight-r.height-4,y))+'px';}
         document.addEventListener('pointerdown',e=>{if(menuId&&!e.composedPath().includes(menu))closeMenu();},true);document.addEventListener('keydown',e=>{if(e.key==='Escape')closeMenu();},true);
@@ -911,7 +925,7 @@
         function end(e,cancel){if(!drag||drag.p!==e.pointerId)return;const d=drag;drag=null;clearTimeout(holdTimer);if(d.held){ignore=performance.now()+450;return;}if(d.moved&&!cancel){const at=hit(e),zone=at?.closest('[data-zone]')?.dataset.zone,target=at?.closest('[data-id]')?.dataset.id;if(zone){let insert=target;const tile=at?.closest('[data-id]');if(tile&&target!==d.id&&zone!=='hidden'){const rect=tile.getBoundingClientRect();const after=zone==='quick'?e.clientX>rect.left+rect.width/2:e.clientX>rect.left+rect.width/2; if(after){const list=config[zone].filter(x=>x!==d.id);insert=list[list.indexOf(target)+1];}}move(d.id,zone,insert);}}ghost?.remove();ghost=null;root.querySelectorAll('.wvDrop').forEach(x=>x.classList.remove('wvDrop'));if(d.moved){ignore=performance.now()+350;render();}}
         section.addEventListener('pointerup',e=>end(e,false));section.addEventListener('pointercancel',e=>end(e,true));section.addEventListener('lostpointercapture',e=>end(e,true));
         // Initial state and live values remain synchronized with the original controls.
-        render();setInterval(refresh,500);
+        render();if(config.uiHidden)dockToEdge();setInterval(refresh,500);
     }
 
     function applyOverlayStyle(){
@@ -1001,25 +1015,29 @@
         // Drag the header without interfering with interactive controls.
         const dragHandle=root.querySelector('header');dragHandle.style.touchAction='none';dragHandle.style.cursor='grab';dragHandle.style.userSelect='none';$('collapse').style.touchAction='none';
         let drag=null,ignoreDragClickUntil=0,positionMoved=false;
+        function panelViewport(){const v=window.visualViewport;return {left:v?.offsetLeft||0,top:v?.offsetTop||0,width:v?.width||innerWidth,height:v?.height||innerHeight};}
         function placePanel(x,y){
             const r=host.getBoundingClientRect();
-            host.style.left=Math.max(0,Math.min(Math.max(0,innerWidth-r.width),x))+'px';
-            host.style.top=Math.max(0,Math.min(Math.max(0,innerHeight-r.height),y))+'px';
+            const b=panelViewport(),dock=host.dataset.wvDock;
+            if(dock==='left')x=b.left;else if(dock==='right')x=b.left+b.width-r.width;
+            host.style.left=Math.max(b.left,Math.min(Math.max(b.left,b.left+b.width-r.width),x))+'px';
+            host.style.top=Math.max(b.top,Math.min(Math.max(b.top,b.top+b.height-r.height),y))+'px';
             host.style.right='auto';host.style.bottom='auto';
         }
         function savePanelPosition(){const r=host.getBoundingClientRect();try{localStorage.setItem('bili-ai-panel-position',JSON.stringify({x:r.left,y:r.top}));}catch{}}
         dragHandle.addEventListener('pointerdown',e=>{
             if(drag||!e.isPrimary||e.button!==0)return;
-            if(e.target.closest('[data-id][data-origin]'))return;
-            const r=host.getBoundingClientRect();drag={id:e.pointerId,x:e.clientX,y:e.clientY,left:r.left,top:r.top,moved:false};
+            if(e.target.closest('[data-id][data-origin],.wvEdit'))return;
+            const r=host.getBoundingClientRect();drag={id:e.pointerId,x:e.clientX,y:e.clientY,left:r.left,top:r.top,moved:false,grip:!!e.target.closest('.wvGrip')};
+            if(drag.grip){dragHandle.setPointerCapture(e.pointerId);e.preventDefault();}
             // Capture only after a real drag, preserving normal button taps.
         });
         dragHandle.addEventListener('pointermove',e=>{
             if(!drag||drag.id!==e.pointerId)return;
             const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
-            if(!drag.moved&&Math.hypot(dx,dy)<6)return;
-            if(!drag.moved)dragHandle.setPointerCapture(e.pointerId);
-            drag.moved=true;positionMoved=true;dragHandle.style.cursor='grabbing';placePanel(drag.left+dx,drag.top+dy);
+            if(!drag.moved&&Math.hypot(dx,dy)<(drag.grip?1:6))return;
+            if(!drag.moved&&!dragHandle.hasPointerCapture(e.pointerId))dragHandle.setPointerCapture(e.pointerId);
+            drag.moved=true;positionMoved=true;dragHandle.style.cursor='grabbing';placePanel(drag.left+dx,drag.top+dy);if(e.cancelable)e.preventDefault();
         });
         function endPanelDrag(e){
             if(!drag||drag.id!==e.pointerId)return;
@@ -1032,7 +1050,7 @@
         function clampPanel(){if(positionMoved){const r=host.getBoundingClientRect();placePanel(r.left,r.top);}}
         $('collapse').addEventListener('click',()=>requestAnimationFrame(clampPanel));
         dragHandle.addEventListener('pointerleave',e=>{if(drag&&!drag.moved)endPanelDrag(e);});
-        window.addEventListener('resize',clampPanel);
+        window.addEventListener('resize',clampPanel);window.visualViewport?.addEventListener('resize',clampPanel);window.visualViewport?.addEventListener('scroll',clampPanel);
         $('collapse').addEventListener('click',()=>{try{localStorage.setItem('bili-ai-collapsed',String($('body').hidden));}catch{}});try{if(localStorage.getItem('bili-ai-collapsed')==='true')$('collapse').click();}catch{}
         try{const pos=JSON.parse(localStorage.getItem('bili-ai-panel-position')||'null');if(pos&&Number.isFinite(pos.x)&&Number.isFinite(pos.y)){positionMoved=true;placePanel(pos.x,pos.y);}}catch{}
         try{if(/Android/i.test(navigator.userAgent)&&localStorage.getItem('bili-ai-engine')===null)$('engine').value='system';}catch{}synth?.addEventListener?.('voiceschanged',loadVoices);loadVoices();setTimeout(loadVoices,1000);setTimeout(loadVoices,3000);updateStatusByCapture();
@@ -1041,7 +1059,7 @@
         exportButton.onclick=()=>download('bilibili-runtime-report.json',JSON.stringify({version:VERSION,tests:report,latencies:providerSamples,audio:{generated:audioGenerated,errors:audioErrors,underruns:audioUnderruns,bytes:audioBytes},skippedLate},null,2),false);
         installCustomProviderEditor();
         installCustomTtsEditor(voiceTest);
-        installControlLayout();
+        installControlLayout({viewport:panelViewport,place:(x,y)=>{positionMoved=true;placePanel(x,y);},save:savePanelPosition});
         let nextRender=0;
         setInterval(()=>{const k=videoKey();if(k!==route){route=k;reset();siteAdapter.resetCapture(k);updateStatusByCapture();status('Video changed; verifying subtitle...');clearTimeout(autoTimer);autoTimer=setTimeout(()=>{if(videoKey()===k)analyze();},800);}const now=performance.now();if(now>=nextBind){nextBind=now+500;bind();}tick();if(now>=nextRender){nextRender=now+500;renderMetrics();}},250);
         document.addEventListener('visibilitychange',()=>{nextTranslation=nextAudio=nextMetrics=nextCaption=0;wake();});
