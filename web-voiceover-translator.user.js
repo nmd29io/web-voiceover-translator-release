@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web Voice-over Translator (Preview)
 // @namespace    https://github.com/nmd29io/web-voiceover-translator
-// @version      0.1.20
+// @version      0.1.21
 // @author       nmd29io
 // @description  Subtitle translation and synchronized voice-over for web videos.
 // @homepageURL  https://github.com/nmd29io/web-voiceover-translator-release
@@ -35,7 +35,7 @@
 
 (function () {
     'use strict';
-    const VERSION = '0.1.20';
+    const VERSION = '0.1.21';
 
     // With @grant, the script runs in an isolated sandbox.
     // Use unsafeWindow to access page data and hook fetch/XHR.
@@ -972,7 +972,7 @@
         section.addEventListener('pointerup',e=>end(e,false));section.addEventListener('pointercancel',e=>end(e,true));section.addEventListener('lostpointercapture',e=>end(e,true));
         // Initial state and live values remain synchronized with the original controls.
         render();if(config.uiHidden)dockToEdge();setInterval(refresh,500);
-        return {open(id){editing=false;activePanel=id;render();if(root.host.hasAttribute('data-wv-native')){panel.hidden=!contents[id];for(const [key,p] of Object.entries(contents))p.hidden=key!==id; if(id==='buffer')renderMetrics();if(id==='debug')renderInspector();}},close(){activePanel='';panel.hidden=true;},busy(){return editing||!panel.hidden||!body.hidden;}};
+        return {fields:id=>contents[id],value:status,open(id){editing=false;activePanel=id;render();if(root.host.hasAttribute('data-wv-native')){panel.hidden=!contents[id];for(const [key,p] of Object.entries(contents))p.hidden=key!==id; if(id==='buffer')renderMetrics();if(id==='debug')renderInspector();}},close(){activePanel='';panel.hidden=true;},busy(){return editing||!panel.hidden||!body.hidden;}};
     }
 
     function applyOverlayStyle(){
@@ -1117,19 +1117,71 @@
         const nativeIds=[['source','Nguồn phụ đề'],['translate','Dịch thuật'],['engine','Giọng đọc'],['font','Kiểu phụ đề'],['sync','Đồng bộ'],['merge','Gộp cue'],['volume','Âm lượng TTS'],['buffer','Buffer'],['debug','Debug']];
         const activity=()=>{lastAction=performance.now();if(!host.hasAttribute('data-wv-native'))host.style.opacity='1';};
         function restoreNativeOriginal(){for(const [el,display] of nativeOriginal)el.style.display=display;nativeOriginal.clear();}
-        function removeNativeMenu(){restoreNativeOriginal();host.hidden=true;if(nativeNav?.contains(host))(playerRoot||document.body).append(host);nativeItem?.remove();nativeNav?.remove();nativeMenu=nativeItem=nativeNav=null;nativeOpen=false;nativePage='';layout.close();}
+        function removeNativeMenu(){restoreNativeOriginal();host.hidden=true;if(nativeNav?.contains(host))(playerRoot||document.body).append(host);nativeItem?.remove();nativeNav?.remove();nativeMenu=nativeItem=nativeNav=null;nativeOpen=false;nativePage='';nativeRefresh=[];layout.close();}
+        // Render the live settings model as light-DOM controls, without cloning IDs or handlers.
+        const uiThemes={
+            atlantic:{row:'flex w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-label-md font-semibold text-white/90 transition-colors hover:bg-white/10',card:'flex flex-col items-start gap-2 rounded-2xl border border-white/10 bg-white/5 p-3 text-left',muted:'text-xs font-semibold text-white/50',grid:true},
+            generic:{row:'',card:'',muted:'',grid:false}
+        };
+        let theme=uiThemes.atlantic,nativeRefresh=[];
+        function nativeElement(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text)e.textContent=text;return e;}
+        function nativeRow(parent,label,action,value){
+            const b=nativeElement('button',theme.row);b.type='button';b.style.cssText='display:flex;width:100%;align-items:center;justify-content:space-between;gap:8px;text-align:left;min-height:36px';
+            b.append(nativeElement('span','',label));if(value!==undefined)b.append(nativeElement('span',theme.muted,value));
+            b.onclick=e=>{e.stopPropagation();action();};parent.append(b);return b;
+        }
+        function fieldLabel(el){
+            const label=el.closest('label');if(label){const copy=label.cloneNode(true);copy.querySelectorAll('input,select,textarea,output,button').forEach(x=>x.remove());const t=copy.textContent.trim();if(t)return t;}
+            return el.getAttribute('aria-label')||el.title||({tracks:'Nguồn phụ đề',engine:'Engine TTS',edgeVoice:'Giọng Edge',voices:'Giọng hệ thống',primaryProvider:'Provider chính',fallbackProvider:'Provider dự phòng',ttsVolume:'Âm lượng TTS',videoVolume:'Âm lượng video'}[el.id])||el.id||'Giá trị';
+        }
+        function nativeFieldTree(source,dest,page){
+            for(const el of source.children){
+                if(el.hidden||el.matches('[hidden],.rawMetric,style,script,#api')||el.id==='videoVolume'||(el.tagName==='LABEL'&&el.querySelector('#api,#videoVolume')))continue;
+                if(el.matches('input,select,textarea,button')){
+                    const label=fieldLabel(el);
+                    if(el.tagName==='SELECT'){
+                        const b=nativeRow(dest,label,()=>showNativePage(page+'::'+el.id),'');const v=b.lastElementChild;
+                        const sync=()=>{v.textContent=(el.selectedOptions[0]?.textContent||'Chưa chọn')+' ›';b.disabled=el.disabled;b.hidden=el.hidden;};nativeRefresh.push(sync);sync();
+                    }else if(el.type==='checkbox'){
+                        const b=nativeRow(dest,label,()=>{el.click();sync();});b.setAttribute('role','switch');const pill=nativeElement('span');pill.style.cssText='width:36px;height:20px;border-radius:12px;position:relative;flex:none';const dot=nativeElement('span');dot.style.cssText='position:absolute;width:16px;height:16px;border-radius:50%;background:white;top:2px;transition:left .15s';pill.append(dot);b.append(pill);
+                        const sync=()=>{b.setAttribute('aria-checked',String(el.checked));pill.style.background=el.checked?'var(--brand,#29956b)':'#ffffff25';dot.style.left=el.checked?'18px':'2px';b.disabled=el.disabled;};nativeRefresh.push(sync);sync();
+                    }else if(el.tagName==='BUTTON'){
+                        const b=nativeRow(dest,el.textContent.trim()||label,()=>{el.click();},'');const sync=()=>{b.disabled=el.disabled;b.hidden=el.hidden;};nativeRefresh.push(sync);sync();
+                    }else{
+                        const wrap=nativeElement('label','flex flex-col gap-1 px-2 py-1');wrap.append(nativeElement('span',theme.muted,label));const input=document.createElement(el.tagName.toLowerCase());if(el.tagName==='INPUT'){input.type=el.type;for(const attr of ['min','max','step','placeholder'])if(el.hasAttribute(attr))input.setAttribute(attr,el.getAttribute(attr));}else input.rows=el.rows||4;
+                        input.style.cssText='width:100%;box-sizing:border-box;accent-color:var(--brand,#38bdf8);color:inherit;background:#ffffff0d;border:1px solid #ffffff20;border-radius:8px;padding:6px';input.value=el.value;input.oninput=()=>{el.value=input.value;el.dispatchEvent(new Event('input',{bubbles:true}));};input.onchange=()=>{el.value=input.value;el.dispatchEvent(new Event('change',{bubbles:true}));};wrap.append(input);dest.append(wrap);nativeRefresh.push(()=>{if(document.activeElement!==input)input.value=el.value;input.disabled=el.disabled;});
+                    }
+                }else if(el.tagName==='LABEL'){nativeFieldTree(el,dest,page);}
+                else if(el.tagName==='DETAILS'){
+                    const d=nativeElement('details','rounded-xl bg-white/5 p-2');const title=el.querySelector(':scope > summary');d.append(nativeElement('summary','cursor-pointer font-semibold',title?.textContent||'Chi tiết'));nativeFieldTree(el,d,page);dest.append(d);
+                }else if(el.tagName==='SUMMARY')continue;
+                else if(el.matches('small,pre,output')||el.classList.contains('metrics')){
+                    const out=nativeElement(el.tagName==='PRE'?'pre':'div',theme.muted);out.style.whiteSpace='pre-wrap';out.style.overflowWrap='anywhere';dest.append(out);const sync=()=>{const t=el.innerText||el.textContent;if(out.textContent!==t)out.textContent=t;out.hidden=!t;};nativeRefresh.push(sync);sync();
+                }else if(el.tagName==='B'||el.classList.contains('sectionTitle'))dest.append(nativeElement('div',theme.muted,el.textContent));
+                else if(el.children.length)nativeFieldTree(el,dest,page);
+            }
+        }
         function showNativePage(id){
             if(!nativeMenu||!nativeNav)return;
             host.hidden=true;layout.close();if(nativeNav.contains(host))(playerRoot||document.body).append(host);
-            nativeNav.replaceChildren();nativePage=id;
+            nativeNav.replaceChildren();nativeRefresh=[];nativePage=id;
             nativeOpen=id!=='settings';
-            if(!nativeOpen){restoreNativeOriginal();nativeItem.hidden=false;nativeNav.hidden=true;nativeNav.style.display='none';nativeMenu.scrollTop=0;return;}
+            if(!nativeOpen){restoreNativeOriginal();nativeItem.hidden=false;nativeItem.style.removeProperty('display');nativeNav.hidden=true;nativeNav.style.display='none';nativeMenu.scrollTop=0;return;}
             for(const el of nativeMenu.children){if(el===nativeItem||el===nativeNav)continue;if(!nativeOriginal.has(el))nativeOriginal.set(el,el.style.display);el.style.display='none';}
-            nativeItem.hidden=true;nativeNav.hidden=false;nativeNav.style.display='';
-            const row=(label,fn)=>{const item=document.createElement('button');item.type='button';item.className=nativeItem.className;item.textContent=label;item.onclick=e=>{e.stopPropagation();fn();};nativeNav.append(item);return item;};
-            const back=row('‹  '+(id==='home'?'Web Voice-over':nativeIds.find(x=>x[0]===id)?.[1]||'Web Voice-over'),()=>showNativePage(id==='home'?'settings':'home'));back.setAttribute('aria-label','Quay lại');back.style.justifyContent='flex-start';
-            if(id==='home'){for(const [key,label] of nativeIds)row(label+' ›',()=>showNativePage(key));}
-            else{nativeNav.append(host);host.hidden=false;layout.open(id);}
+            nativeItem.hidden=true;nativeItem.style.setProperty('display','none','important');nativeNav.hidden=false;nativeNav.style.display='';
+            const [page,field]=id.split('::'),title=page==='home'?'Web Voice-over':nativeIds.find(x=>x[0]===page)?.[1]||'Web Voice-over';
+            const back=nativeRow(nativeNav,'‹  '+(field?fieldLabel($(field)||document.createElement('select')):title),()=>showNativePage(field?page:page==='home'?'settings':'home'));back.setAttribute('aria-label','Quay lại');back.style.justifyContent='flex-start';
+            if(page==='home'){
+                const grid=nativeElement('div',theme.grid?'grid grid-cols-2 gap-2':'flex flex-col gap-1');nativeNav.append(grid);
+                for(const [key,label] of [['tts','TTS'],['source','Nguồn phụ đề'],['translate','Dịch thuật'],['engine','Giọng đọc']]){
+                    const card=nativeElement('button',theme.card);card.type='button';card.append(nativeElement('span',theme.muted,label.toUpperCase()));const value=nativeElement('strong');card.append(value);card.onclick=e=>{e.stopPropagation();if(key==='tts')$('ttsToggle').click();else showNativePage(key);};grid.append(card);const sync=()=>{value.textContent=key==='tts'?(enabled?'Bật':'Tắt'):layout.value(key)||'Chưa chọn';};nativeRefresh.push(sync);sync();
+                }
+                for(const [key,label] of nativeIds.filter(x=>!['source','translate','engine'].includes(x[0])))nativeRow(nativeNav,label,()=>showNativePage(key),'›');
+            }else if(field){
+                const el=$(field);if(el?.tagName==='SELECT'){for(const opt of el.options){const b=nativeRow(nativeNav,opt.textContent,()=>{el.value=opt.value;el.dispatchEvent(new Event('change',{bubbles:true}));showNativePage(page);},opt.selected?'✓':'');b.disabled=opt.disabled;if(opt.selected)b.style.background='#ffffff18';}}
+            }else{
+                layout.open(page);const source=layout.fields(page);if(source)nativeFieldTree(source,nativeNav,page);if(page==='source'){const note=nativeElement('div',theme.muted);nativeNav.prepend(note);nativeRefresh.push(()=>{note.textContent=$('status').textContent;});note.textContent=$('status').textContent;}
+            }
             nativeMenu.scrollTop=0;
         }
         function mountNativeUI(){
@@ -1142,8 +1194,8 @@
                 if(!nativeButton?.isConnected||nativeButton.parentElement!==anchor.parentElement){nativeButton?.remove();nativeButton=document.createElement('button');nativeButton.type='button';nativeButton.className=anchor.className;nativeButton.textContent='WV';nativeButton.title='Web Voice-over TTS';nativeButton.onclick=e=>{e.stopPropagation();$('ttsToggle').click();};anchor.before(nativeButton);}
                 nativeButton.style.color=enabled?'#65e6a5':'';nativeButton.setAttribute('aria-pressed',String(enabled));
                 const menu=anchor.parentElement.querySelector('.pm-card');
-                if(menu!==nativeMenu||(menu&&!nativeItem?.isConnected)){removeNativeMenu();nativeMenu=menu;if(menu){nativeItem=document.createElement('button');nativeItem.type='button';nativeItem.className='flex w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-label-md font-semibold text-white/90 transition-colors hover:bg-white/10';nativeItem.textContent='Web Voice-over ›';nativeNav=document.createElement('div');nativeNav.className='flex flex-col gap-1';nativeNav.hidden=true;nativeNav.style.display='none';nativeItem.onclick=e=>{e.stopPropagation();showNativePage('home');};menu.prepend(nativeItem,nativeNav);}}
-                if(nativeOpen&&nativeMenu){for(const el of nativeMenu.children){if(el===nativeItem||el===nativeNav)continue;if(!nativeOriginal.has(el))nativeOriginal.set(el,el.style.display);el.style.display='none';}}
+                if(menu!==nativeMenu||(menu&&!nativeItem?.isConnected)){removeNativeMenu();nativeMenu=menu;if(menu){nativeItem=document.createElement('button');nativeItem.type='button';theme=uiThemes.atlantic;nativeItem.className=theme.row;nativeItem.append(nativeElement('span','','Web Voice-over'),nativeElement('span',theme.muted,'›'));nativeNav=document.createElement('div');nativeNav.className='flex flex-col gap-1';nativeNav.hidden=true;nativeNav.style.display='none';nativeItem.onclick=e=>{e.stopPropagation();showNativePage('home');};menu.prepend(nativeItem,nativeNav);}}
+                if(nativeOpen&&nativeMenu){for(const sync of nativeRefresh)try{sync();}catch{}for(const el of nativeMenu.children){if(el===nativeItem||el===nativeNav)continue;if(!nativeOriginal.has(el))nativeOriginal.set(el,el.style.display);el.style.display='none';}}
                 if(!nativeOpen){host.hidden=true;if(host.parentElement!==p)p.append(host);}host.style.position='static';host.style.width='100%';return;
             }
             nativeButton?.remove();nativeButton=null;if(nativeMenu)removeNativeMenu();
