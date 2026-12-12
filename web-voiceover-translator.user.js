@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web Voice-over Translator (Preview)
 // @namespace    https://github.com/nmd29io/web-voiceover-translator
-// @version      0.1.34
+// @version      0.1.35
 // @author       nmd29io
 // @description  Subtitle translation and synchronized voice-over for web videos.
 // @homepageURL  https://github.com/nmd29io/web-voiceover-translator-release
@@ -36,7 +36,7 @@
 
 (function () {
     'use strict';
-    const VERSION = '0.1.34';
+    const VERSION = '0.1.35';
 
     // With @grant, the script runs in an isolated sandbox.
     // Use unsafeWindow to access page data and hook fetch/XHR.
@@ -1463,7 +1463,7 @@
         const continuous=first??(limit-start);
         if(typeof uiPageVisible!=='function'||uiPageVisible('buffer')){
             const p=currentTts(),health=p&&typeof serviceProviderStatus==='function'?serviceProviderStatus(p):Date.now()<edgeCooldownUntil?'Edge nghỉ '+Math.ceil((edgeCooldownUntil-Date.now())/1000)+'s':'';
-            $('audioStats').textContent=`Audio buffer: ${continuous} / ${bufferCapacity(start)} cue | Pending: ${audioJobs.size} | RAM: ${(audioBytes/1048576).toFixed(2)} / ${bufferConfig.audioMB} MB | Provider: ${lastAudioProvider||p?.name||'Edge TTS'}${health?' | Dịch vụ: '+health:''}${syncRecovery?' | Chờ: '+syncRecovery.reason+' '+Math.round(audioWait)+' ms':''}${lastAudioError?' | Lỗi audio: '+lastAudioError:''}`;
+            $('audioStats').textContent=`Audio buffer: ${continuous} / ${bufferCapacity(start)} cue | Pending: ${audioJobs.size} | RAM: ${(audioBytes/1048576).toFixed(2)} / ${bufferConfig.audioMB} MB | Dịch vụ: ${health||lastAudioProvider||p?.name||'Edge TTS'}${health&&lastAudioProvider&&p?.name&&lastAudioProvider!==p.name?' · Đã phát: '+lastAudioProvider:''}${syncRecovery?' | Chờ: '+syncRecovery.reason+' '+Math.round(audioWait)+' ms':''}${lastAudioError?' | Lỗi audio: '+lastAudioError:''}`;
         }
     }
     let lastSyncRate=1;
@@ -1607,7 +1607,7 @@
         if(systemSpeechAvailable()&&!voices.length)$('voiceStatus').textContent='Danh sách giọng trống; thử giọng mặc định '+lang;
         refreshTtsVoiceUI();
     }
-    function renderMetrics(){if(typeof uiVisible==='function'&&!uiVisible())return;if(!verified){$('bufferDetail').textContent=$('audioStats').textContent='Chưa tải phụ đề';}else{if(!$('translate').checked)$('bufferDetail').textContent='Dịch thuật đang tắt';if(!enabled)$('audioStats').textContent='TTS đang tắt';}for(const id of ['bufferDetail','audioStats','debug']){const target=$(id+'Cards'),raw=$(id).textContent;if(!target||target.closest('[hidden]'))continue;if(target.dataset.raw===raw)continue;target.dataset.raw=raw;target.replaceChildren();for(const part of raw.split(' | ')){if(id!=='debug'&&part==='Pending: 0')continue;if(!/^(Buffer|Cached|Batch|Single|Fallback|Audio buffer|Coverage|Missing translation|Missing audio|First missing|Ready|Missing|Pending|Provider|Dịch vụ|Chờ|Avg latency|Avg successful API latency|RTF|Thiếu audio khi phát|Lỗi tạo audio|Lỗi phát TTS|Quá hạn|Đã đọc|Lỗi|Formats|Failed|Partial|Last batch error|Limit|RAM|Mode|Cửa sổ|Ngưỡng tải|Lỗi audio|Cue|Câu|Nhạc bỏ|Video):/.test(part)&&raw.includes(' | '))continue;if(id!=='debug'&&/^(Buffer|Audio buffer):/.test(part))continue;const n=part.indexOf(':');const card=document.createElement('div');card.className='metric';const label=document.createElement('span'),value=document.createElement('strong');label.textContent=n<0?'Trạng thái':id!=='debug'&&part.startsWith('Pending:')?'Đang tải':id==='audioStats'&&part.startsWith('Audio buffer:')?'Buffer':id==='audioStats'&&part.startsWith('RAM:')?'RAM audio':part.slice(0,n);value.textContent=n<0?part:part.slice(n+1).trim();card.append(label,value);if(/^(Quá hạn|Thiếu audio khi phát|Lỗi tạo audio|Lỗi phát TTS|Lỗi)$/.test(label.textContent)&&Number(value.textContent)>0)card.dataset.warning='true';const m=value.textContent.match(/^(\d+(?:\.\d+)?) \/ (\d+(?:\.\d+)?) cue$/);if(m){card.classList.add('wide');const bar=document.createElement('div'),fill=document.createElement('i');bar.className='meter';fill.style.width=clamp(Number(m[1])/Math.max(1,Number(m[2]))*100,0,100)+'%';bar.append(fill);card.append(bar);}target.append(card);}}}
+    function renderMetrics(){if(typeof uiVisible==='function'&&!uiVisible())return;if(!verified){$('bufferDetail').textContent=$('audioStats').textContent='Chưa tải phụ đề';}else{if(!$('translate').checked)$('bufferDetail').textContent='Dịch thuật đang tắt';if(!enabled)$('audioStats').textContent='TTS đang tắt';}for(const id of ['bufferDetail','audioStats','debug']){const target=$(id+'Cards'),raw=$(id).textContent;if(!target||target.closest('[hidden]'))continue;if(target.dataset.raw===raw)continue;target.dataset.raw=raw;target.replaceChildren();for(const part of raw.split(' | ')){if(id!=='debug'&&part==='Pending: 0')continue;if(!/^(Buffer|Cached|Batch|Single|Fallback|Audio buffer|Coverage|Missing translation|Missing audio|First missing|Ready|Missing|Pending|Provider|Dịch vụ|Chờ|Avg latency|Avg successful API latency|RTF|Thiếu audio khi phát|Lỗi tạo audio|Lỗi phát TTS|Quá hạn|Đã đọc|Lỗi|Formats|Failed|Partial|Last batch error|Limit|RAM|Mode|Cửa sổ|Ngưỡng tải|Lỗi audio|Cue|Câu|Nhạc bỏ|Video):/.test(part)&&raw.includes(' | '))continue;if(id!=='debug'&&/^(Buffer|Audio buffer|Batch|Single|Fallback):/.test(part))continue;const n=part.indexOf(':');const card=document.createElement('div');card.className='metric';const label=document.createElement('span'),value=document.createElement('strong');label.textContent=n<0?'Trạng thái':id!=='debug'&&part.startsWith('Pending:')?'Đang tải':id==='audioStats'&&part.startsWith('Audio buffer:')?'Buffer':id==='audioStats'&&part.startsWith('RAM:')?'Cache audio':id==='bufferDetail'&&part.startsWith('Cached:')?'Đã dịch':part.slice(0,n);value.textContent=n<0?part:part.slice(n+1).trim();card.append(label,value);if(/^(Quá hạn|Thiếu audio khi phát|Lỗi tạo audio|Lỗi phát TTS|Lỗi)$/.test(label.textContent)&&Number(value.textContent)>0)card.dataset.warning='true';const m=value.textContent.match(/^(\d+(?:\.\d+)?) \/ (\d+(?:\.\d+)?) cue$/);if(m){card.classList.add('wide');const bar=document.createElement('div'),fill=document.createElement('i');bar.className='meter';fill.style.width=clamp(Number(m[1])/Math.max(1,Number(m[2]))*100,0,100)+'%';bar.append(fill);card.append(bar);}target.append(card);}}}
     let nextTranslation=0,nextAudio=0,nextMetrics=0,nextCaption=0,nextBind=0;
     const bufferCapacity=start=>Math.min(bufferConfig.bufferMax,Math.max(0,sentences.length-start));
     let tickQueued=false;
@@ -1845,7 +1845,7 @@
         if(!video.seeking&&now>=nextTranslation){nextTranslation=now+500;prefetch(t);}
         if(metricsVisible&&now>=nextMetrics){
             nextMetrics=now+500;
-            $('debug').textContent=`Đã đọc: ${completed} | Quá hạn: ${skippedLate} | Thiếu audio khi phát: ${audioUnderruns} | Lỗi tạo audio: ${audioErrors} | Lỗi phát TTS: ${errors}`;
+            $('debug').textContent=`Đã đọc: ${completed} | Quá hạn: ${skippedLate} | Thiếu audio khi phát: ${audioUnderruns} | Lỗi tạo audio: ${audioErrors} | Lỗi phát TTS: ${errors} | Batch: ${batchRequests} | Single: ${singleRequests} | Fallback: ${batchFallbacks}`;
             $('bufferDetail').textContent=$('translate').checked?`Buffer: ${bufferCues} / ${bufferCapacity(cueStart(t))} cue | Pending: ${new Set(pending.values()).size} | Cached: ${translations.size} | Batch: ${batchRequests} | Single: ${singleRequests} | Fallback: ${batchFallbacks}${translationError?' | Lỗi: '+translationError:''}`:'Dịch thuật đang tắt';
             $('translationStatus').textContent=typeof translationProviderStatus==='function'?translationProviderStatus():translationError||($('translate').checked?'Dịch thuật đang bật':'Dịch thuật đang tắt');
         }
@@ -2207,7 +2207,7 @@
         stash.append(label('subVisible'));
         for(const [id,text,icon] of pages)rows.set(id,row(home,text,icon,()=>show(id)));
         const cacheUI=installBufferPreview(make,rows.get('buffer'),contents.buffer,content,()=>show('buffer'),()=>show('buffer-preview'));
-        parentPages.set('buffer-preview','buffer');pageNames.set('buffer-preview','Buffer Preview');
+        parentPages.set('buffer-preview','buffer');pageNames.set('buffer-preview','Xem trước cache');
         for(const d of detailsPages){const l=row(contents[d.parent],d.title,null,()=>{if(d.id==='services')parentPages.set('services',d.parent);show(d.id);});l.b.classList.add('wvDetailLink');}
 
         const selectNames={sourceLanguage:'Ngôn ngữ nguồn',targetLanguage:'Dịch sang',videoRate:'Tốc độ mặc định',contextPrev:'Câu trước',contextNext:'Câu sau',tracks:'Phụ đề',engine:'Provider chính',ttsFallbackProvider:'Provider dự phòng',edgeVoice:'Giọng Edge (tự động)',voices:'Giọng Web Speech (tự động)',primaryProvider:'Provider chính',fallbackProvider:'Provider dự phòng',subFont:'Font',subWeight:'Kiểu chữ',subMode:'Ngôn ngữ phụ đề',contextStyle:'Phong cách dịch'};
@@ -2224,7 +2224,7 @@
             return name;
         }
         function status(id){switch(id){
-            case 'source':return $('tracks').selectedOptions[0]?.textContent||'Chưa có';
+            case 'source':{const t=tracks[$('tracks').selectedIndex];return t?languageName(trackLanguage(t)):'Chưa có';}
             case 'translate':return $('translate').checked?languageName(targetLanguage()):'Tắt';
             case 'engine':return ttsMenuVoiceLabel();
             case 'font':return $('subVisible').checked?'Bật':'Tắt';
@@ -2276,7 +2276,7 @@
             if(document.hidden)return;launch.dataset.active=String(enabled);tts.b.setAttribute('aria-checked',String(enabled));if(!isOpen)return;cc.b.setAttribute('aria-checked',String($('subVisible').checked));sourceCount.textContent=segments.length?segments.length.toLocaleString('vi-VN')+' cue · '+(verified?'Đã xác minh':'Chưa xác minh'):(busy?'Đang quét phụ đề…':'Chưa có phụ đề');for(const [id,r] of rows){if(id==='buffer')continue;const value=status(id);if(r.value.textContent!==value)r.value.textContent=value;}
             for(const l of links){l.container.hidden=l.el.hidden||l.el.style.display==='none';l.b.disabled=l.el.disabled;const v=l.el.selectedOptions[0]?.textContent||'Chưa chọn';if(l.value.textContent!==v)l.value.textContent=v;l.b.title=v;}
             if(!choice&&['home','buffer','buffer-preview'].includes(page))cacheUI.refresh(page);
-            if(page==='buffer'){$('providerHealth').textContent=translationProviderStatus();}if(choice)drawChoices();syncFormActions();place();
+            if(page==='buffer'){const tr=$('translate').checked,main=tr?routeProviders(provider('primaryProvider'),provider('fallbackProvider'),$('fallbackEnabled').checked):[],ttsProviders=enabled?[ttsPrimary(),ttsFallback()].filter(Boolean):[];const retry=main.some(id=>!translationHealth(id).available)||ttsProviders.some(p=>p.type==='edge'?Date.now()<edgeCooldownUntil:p.type!=='speech'&&!serviceHealthStatus(p).available)||!!(tr&&translationError)||!!(enabled&&lastAudioError);$('providerHealth').hidden=!tr;if(tr)$('providerHealth').textContent=translationProviderStatus();$('retryProviders').hidden=!retry;}if(choice)drawChoices();syncFormActions();place();
         }
         function navigateBack(){if(choice){show(page);return;}if(page==='services'&&$('wvServiceManager')?.closeActiveForm?.())return;if(page!=='home')show(parentPages.get(page)||'home');else close();}
         launch.onclick=()=>{if(isOpen)close();else open();};back.onclick=navigateBack;closeButton.onclick=close;
@@ -2310,24 +2310,25 @@
         }
         return {total,tr:useTranslation?tr:0,au:hasAudio?au:0,useTranslation,hasAudio};
     }
+    function bufferReadyLabel(s){return !s.total?'0/0':s.hasAudio?s.au+'/'+s.total:s.useTranslation?s.tr+'/'+s.total:'Tắt';}
     function installBufferPreview(make,homeRow,buffer,content,openBuffer,openPreview){
-        const style=make('style');style.textContent='.wvCacheBar{height:6px;background:#484848;border-radius:5px;overflow:hidden;display:flex;gap:0;margin:3px 0 6px}.wvCacheBar i{height:100%;display:block;flex:none}.wvCacheAudio{background:#66bb8a}.wvCacheText{background:#6299db}.wvCacheHome{margin:0 8px 5px;cursor:pointer}.wvCacheSummary{padding:6px;background:#ffffff08;border-radius:8px;margin:4px 0 8px}.wvCacheLine{display:flex;align-items:center;justify-content:space-between;gap:5px;font-size:11px;color:#ccc}.wvCacheLegend{font-size:10px;color:#aaa;line-height:1.5}.wvTimelineTrack{position:relative;margin:10px 0 6px;height:18px}.wvTimelineTrack canvas{width:100%;height:12px;display:block;border-radius:3px;cursor:pointer;touch-action:pan-y}.wvTimelineCursor{position:absolute;width:2px;height:20px;top:-4px;background:#fff;pointer-events:none}.wvTimelinePreview{position:absolute;width:5px;height:5px;background:#e4bf75;border-radius:50%;top:13px;pointer-events:none}.wvPreviewItem{background:#ffffff09;border-radius:7px;padding:7px;margin:5px 0;overflow-wrap:anywhere}.wvPreviewItem small{margin:2px 0;color:#aaa}.wvPreviewItem p{margin:4px 0;white-space:pre-wrap;font-size:12px}.wvPreviewNav{display:flex;align-items:center;justify-content:space-between}.wvCacheHome:focus-visible{outline:2px solid #8ecfff}.wvLauncher{-webkit-touch-callout:none;user-select:none;-webkit-user-select:none}';root.append(style);
+        const style=make('style');style.textContent='.wvCacheBar{height:6px;background:#484848;border-radius:5px;overflow:hidden;display:flex;gap:0;margin:3px 0 6px}.wvCacheBar i{height:100%;display:block;flex:none}.wvCacheAudio{background:#66bb8a}.wvCacheText{background:#6299db}.wvCacheHome{margin:0 8px 5px;cursor:pointer}.wvCacheSummary{padding:6px;background:#ffffff08;border-radius:8px;margin:4px 0 8px}.wvCacheLine{display:flex;align-items:center;justify-content:space-between;gap:5px;font-size:11px;color:#ccc}.wvCacheLegend{font-size:10px;color:#aaa;line-height:1.5}.wvTimelineTrack{position:relative;margin:10px 0 6px;height:18px}.wvTimelineTrack canvas{width:100%;height:12px;display:block;border-radius:3px;touch-action:pan-y}.wvTimelineCursor{position:absolute;width:2px;height:20px;top:-4px;background:#fff;pointer-events:none}.wvTimelinePreview{position:absolute;width:5px;height:5px;background:#e4bf75;border-radius:50%;top:13px;pointer-events:none}.wvPreviewItem{background:#ffffff09;border-radius:7px;padding:7px;margin:5px 0;overflow-wrap:anywhere}.wvPreviewItem small{margin:2px 0;color:#aaa}.wvPreviewItem p{margin:4px 0;white-space:pre-wrap;font-size:12px}.wvPreviewNav{display:flex;align-items:center;justify-content:space-between}.wvCacheHome:focus-visible{outline:2px solid #8ecfff}.wvLauncher{-webkit-touch-callout:none;user-select:none;-webkit-user-select:none}';root.append(style);
         const write=(n,t)=>{if(n.textContent!==t)n.textContent=t;};
         const fmt=t=>{const s=Math.max(0,Math.floor(Number(t)||0));return(s>=3600?Math.floor(s/3600)+':':'')+String(Math.floor(s/60)%60).padStart(2,'0')+':'+String(s%60).padStart(2,'0');};
         function bar(parent){const shell=make('div','wvCacheBar'),a=make('i','wvCacheAudio'),tr=make('i','wvCacheText');shell.append(a,tr);parent.append(shell);return {a,tr};}
         const homeWrap=make('div','wvCacheHome');homeWrap.tabIndex=0;homeWrap.setAttribute('role','button');homeWrap.setAttribute('aria-label','Mở Buffer');homeWrap.onclick=openBuffer;homeWrap.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();openBuffer();}};homeRow.b.after(homeWrap);
         const homeBar=bar(homeWrap),summary=make('div','wvCacheSummary'),label=make('div','wvCacheLine'),count=make('strong');label.append(make('span','','Buffer hiện tại'),count);summary.append(label);const mainBar=bar(summary),legend=make('div','wvCacheLegend');summary.append(legend);
         const timeHeading=make('div','wvCacheLine'),timeNow=make('span'),durationLabel=make('span');timeHeading.append(timeNow,durationLabel);
-        const track=make('div','wvTimelineTrack'),canvas=make('canvas'),marker=make('i','wvTimelineCursor'),previewMarker=make('i','wvTimelinePreview');canvas.width=720;canvas.height=12;canvas.setAttribute('aria-label','Cache toàn video; chạm để xem trước');track.append(canvas,marker,previewMarker);
+        const track=make('div','wvTimelineTrack'),canvas=make('canvas'),marker=make('i','wvTimelineCursor'),previewMarker=make('i','wvTimelinePreview');canvas.width=720;canvas.height=12;canvas.setAttribute('aria-label','Bản đồ cache toàn video');track.append(canvas,marker,previewMarker);
         const range=make('input');range.type='range';range.min='0';range.step='0.1';range.setAttribute('aria-label','Vị trí xem cache');
         const rangeLabel=make('div','wvCacheLine'),rangeTime=make('span');rangeLabel.append(make('span','','Vị trí xem cache'),rangeTime);
-        const timeline=make('div','wvCacheSummary');timeline.append(make('b','','Cache toàn video'),timeHeading,track,make('div','wvCacheLegend','Xanh lá: audio · Xanh dương: bản dịch · Xám: chưa cache · Tối: không có lời thoại'),rangeLabel,range,make('small','','Vạch trắng: đang phát. Chấm vàng: xem trước, không tua video.'));
-        const open=make('button','wvAction','Xem trước bản dịch và audio');open.type='button';open.onclick=openPreview;buffer.prepend(summary,timeline,open);
+        const timeline=make('div','wvCacheSummary');timeline.append(make('b','','Cache toàn video'),timeHeading,track,make('div','wvCacheLegend','Xanh lá: audio · Xanh dương: bản dịch · Xám: chưa cache · Tối: không có lời thoại'),rangeLabel,range,make('small','','Vạch trắng: đang phát. Chấm vàng: vị trí xem trước. Chỉ xem cache hiện có, không tua hay tải thêm.'));
+        const open=make('button','wvAction','Cache toàn video · Xem trước');open.type='button';open.onclick=openPreview;buffer.prepend(summary,open);
         const view=make('div'),mode=make('select'),filter=make('select'),previewTitle=make('small'),notice=make('small'),list=make('div'),nav=make('div','wvPreviewNav'),prev=make('button','','‹ Trước'),next=make('button','','Sau ›'),pageLabel=make('small');
         mode.setAttribute('aria-label','Loại preview');filter.setAttribute('aria-label','Trạng thái cache');
         for(const [name,value] of [['Tất cả','both'],['Bản dịch','translation'],['Audio','audio']])mode.add(new Option(name,value));
         for(const [name,value] of [['Tất cả trạng thái','all'],['Đã sẵn sàng','ready'],['Chưa sẵn sàng','missing']])filter.add(new Option(name,value));
-        prev.type=next.type='button';nav.append(prev,pageLabel,next);view.append(mode,filter,previewTitle,notice,list,nav);content('buffer-preview',[view]);
+        prev.type=next.type='button';nav.append(prev,pageLabel,next);view.append(timeline,mode,filter,previewTitle,notice,list,nav);content('buffer-preview',[view]);
         let previewAt=null,previewPage=0,media=null,items=null,timelineSignature='',lastDraw=0,previewSignature='',lastPreviewKey=null,previewAudio=null,previewUrl=null,previewButton=null;
         function stopPreview(){
             if(previewAudio){previewAudio.onended=previewAudio.onerror=null;previewAudio.pause();previewAudio.removeAttribute('src');previewAudio.load();previewAudio=null;}
@@ -2346,9 +2347,9 @@
             p.onended=()=>finish('Nghe thử hoàn tất');p.onerror=()=>finish('Không phát được audio cache');p.play().catch(()=>finish('Không phát được audio cache'));
         }
         function updateBar(target,s){const denom=Math.max(1,s.total),aw=s.au/denom*100+'%',tw=Math.max(0,s.tr-s.au)/denom*100+'%';if(target.a.style.width!==aw)target.a.style.width=aw;if(target.tr.style.width!==tw)target.tr.style.width=tw;}
-        function selectTime(v){previewAt=clamp(Number(v)||0,0,Number.isFinite(video?.duration)?video.duration:Math.max(0,Number(v)||0));previewPage=0;previewSignature='';stopPreview();renderPosition();}
+        function selectTime(v){previewAt=clamp(Number(v)||0,0,Number.isFinite(video?.duration)?video.duration:Math.max(0,Number(v)||0));previewPage=0;previewSignature='';stopPreview();renderPosition();drawPreview(signature());}
         range.oninput=()=>selectTime(range.value);
-        canvas.onclick=e=>{const r=canvas.getBoundingClientRect();if(r.width&&Number.isFinite(video?.duration))selectTime((e.clientX-r.left)/r.width*video.duration);};
+        // The range is the only position control; the canvas is a read-only overview.
         function renderPosition(){
             const d=video?.duration,t=video?.currentTime||0,finite=Number.isFinite(d)&&d>0;write(timeNow,fmt(t));write(durationLabel,finite?fmt(d):'Live / chưa rõ');range.disabled=!finite;track.hidden=!finite;
             const chosen=previewAt??t;write(rangeTime,fmt(chosen));if(!finite)return;
@@ -2387,11 +2388,10 @@
             if(document.hidden)return;
             if(media!==video||items!==sentences){media=video;items=sentences;previewAt=null;previewPage=0;timelineSignature=previewSignature='';stopPreview();}
             if(page==='home'||page==='buffer'){
-                const s=bufferSnapshot(),text=!s.total?'0/0':s.hasAudio?(s.useTranslation?s.au+'/'+s.tr+'/'+s.total:s.au+'/'+s.total):s.useTranslation?s.tr+'/'+s.total:'Tắt';
-                write(homeRow.value,text);homeWrap.title='Audio / bản dịch / số cue';updateBar(homeBar,s);updateBar(mainBar,s);write(count,text);
+                const s=bufferSnapshot(),text=bufferReadyLabel(s);
+                write(homeRow.value,text);homeWrap.title='Số cue sẵn sàng liên tục / mục tiêu';updateBar(homeBar,s);updateBar(mainBar,s);write(count,text);
                 write(legend,(s.useTranslation?'Bản dịch: '+s.tr+'/'+s.total:'Dịch thuật tắt')+' · '+(s.hasAudio?'Audio: '+s.au+'/'+s.total:enabled?'Web Speech / không có audio cache':'TTS tắt'));
-                if(page==='buffer'){renderPosition();drawTimeline(signature());}
-            }else if(page==='buffer-preview'){if(previewAt===null)previewAt=video?.currentTime||0;drawPreview(signature());}
+            }else if(page==='buffer-preview'){if(previewAt===null)previewAt=video?.currentTime||0;renderPosition();drawTimeline(signature());drawPreview(signature());}
         }};
     }
 
