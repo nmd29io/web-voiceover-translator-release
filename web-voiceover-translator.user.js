@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web Voice-over Translator (Preview)
 // @namespace    https://github.com/nmd29io/web-voiceover-translator
-// @version      0.1.58
+// @version      0.1.59
 // @author       nmd29io
 // @description  Subtitle translation and synchronized voice-over for web videos.
 // @homepageURL  https://github.com/nmd29io/web-voiceover-translator-release
@@ -36,7 +36,7 @@
 
 (function () {
     'use strict';
-    const VERSION = '0.1.58';
+    const VERSION = '0.1.59';
 
     // With @grant, the script runs in an isolated sandbox.
     // Use unsafeWindow to access page data and hook fetch/XHR.
@@ -592,6 +592,16 @@
         model.capabilities=[...new Set([kind,...(Array.isArray(source.capabilities)?source.capabilities:[])])];
         if(model.capabilities.some(c=>!serviceAllowedCapabilities(type).includes(c)))throw Error('Khả năng không tương thích với preset');
         model.requests=normalizeServiceRequests(source.requests,type);
+        if(source.polling!=null){
+            const q=source.polling;
+            if(!q||typeof q!=='object'||Array.isArray(q)||!model.requests.asr||!model.requests.status||!model.requests.status.path)throw Error('Polling ASR cần requests.asr và requests.status.path');
+            const path=k=>{const s=String(q[k]||'').trim();if(s&&!/^\$?\.?[A-Za-z0-9_$-]+(?:\.[A-Za-z0-9_$-]+|\[\d+\])*$/.test(s))throw Error('Polling path không hợp lệ: '+k);return s;};
+            const values=k=>{if(!Array.isArray(q[k])||!q[k].length||q[k].some(x=>typeof x!=='string'&&!Number.isFinite(x)&&typeof x!=='boolean'))throw Error('Polling cần '+k);return q[k].map(String);};
+            const jobIdPath=path('jobIdPath')||'job_id',statePath=path('statePath'),resultPath=path('resultPath');
+            if(!statePath)throw Error('Polling cần statePath');
+            model.polling={jobIdPath,statePath,resultPath,doneValues:values('doneValues'),errorValues:values('errorValues'),intervalMs:serviceNumber(q.intervalMs,2000,250,30000),timeoutMs:serviceNumber(q.timeoutMs,180000,1000,1800000)};
+            if(model.polling.doneValues.some(x=>model.polling.errorValues.includes(x)))throw Error('Polling done/error trùng nhau');
+        }
         return model;
     }
     function normalizeServiceRecord(source){
@@ -679,6 +689,7 @@
                 for(const [key,value] of Object.entries(v))if(value&&!(key==='timeUnit'&&value==='s'))requests[k][key]=key==='template'?json(value):value;
             }
             if(Object.keys(requests).length)a.requests=requests;
+            if(m.polling)a.polling=serviceClone(m.polling);
             return a;
         });
         return result;
@@ -708,7 +719,7 @@
         const oldModels=new Map((previous?.models||[]).map(m=>[m.id,m]));
         const models=source.models.map((m,i)=>{
             const label='Model '+(i+1);
-            fields(m,['id','name','kind','model','capabilities','voice','format','template','responseType','responsePath','audioMime','sampleRate','channels','prompts','limits','supportsReasoning','reasoning','requests'],label);
+            fields(m,['id','name','kind','model','capabilities','voice','format','template','responseType','responsePath','audioMime','sampleRate','channels','prompts','limits','supportsReasoning','reasoning','requests','polling'],label);
             if(m.id!==undefined&&(typeof m.id!=='string'||!m.id.trim()))throw Error(label+': id không hợp lệ');
             if(typeof m.name!=='string'||!m.name.trim())throw Error(label+': thiếu name');
             if(!serviceCapabilities.includes(m.kind))throw Error(label+': kind không hợp lệ');
@@ -725,6 +736,7 @@
                 if(!['http','openai','gemini'].includes(type)&&Object.keys(m.requests).length)throw Error(label+': preset này không hỗ trợ request tùy chỉnh');
                 for(const [k,v] of Object.entries(m.requests)){const at=label+'.requests.'+k;fields(v,['path','method','template','responseType','responsePath','timeUnit','bodyType'],at);stringFields(v,['path','method','responseType','responsePath','timeUnit','bodyType'],at);if(v.timeUnit!==undefined&&!['s','ms'].includes(v.timeUnit))throw Error(at+'.timeUnit phải là s hoặc ms');}
             }
+            if(m.polling!==undefined){const at=label+'.polling';fields(m.polling,['jobIdPath','statePath','resultPath','doneValues','errorValues','intervalMs','timeoutMs'],at);stringFields(m.polling,['jobIdPath','statePath','resultPath'],at);range(m.polling,'intervalMs',250,30000,at);range(m.polling,'timeoutMs',1000,1800000,at);}
             if(m.format!==undefined&&!['auto','mp3','wav','opus','pcm','aac','flac'].includes(m.format))throw Error(label+': format không hợp lệ');
             if(m.responseType!==undefined&&!['auto','json','text','binary','base64','url','pcm','srt','vtt'].includes(m.responseType))throw Error(label+': responseType không hợp lệ');
             const caps=[m.kind,...(m.capabilities||[])];
@@ -974,6 +986,44 @@
             if(kind==='image'&&!request.responsePath){const text=json.choices?.[0]?.message?.content??json.text??json.translation;if(typeof text==='string')return text;}
             return result;
         });
+    }
+    function serviceJobDelay(ms,signal){
+        return new Promise((resolve,reject)=>{if(signal?.aborted)return reject(serviceAbortError());let timer;
+            const abort=()=>{clearTimeout(timer);signal?.removeEventListener('abort',abort);reject(serviceAbortError());};
+            timer=setTimeout(()=>{signal?.removeEventListener('abort',abort);resolve();},ms);signal?.addEventListener('abort',abort,{once:true});
+        });
+    }
+    async function requestAsrResult(p,context,signal,report=()=>{}){
+        const q=p.polling;
+        if(!q){
+            const raw=await requestServiceData(p,'asr',context,signal,{rawResponse:true});
+            if(raw&&typeof raw==='object'&&!Array.isArray(raw)&&raw.job_id!=null)throw Error('ASR đã trả job_id; cần cấu hình requests.status và polling để lấy phụ đề');
+            const path=p.requests?.asr?.responsePath;
+            const data=path?servicePath(raw,path):raw?.segments??raw;
+            if(data===undefined)throw Error('Không tìm thấy dữ liệu ASR theo responsePath');
+            return data;
+        }
+        if(signal?.aborted)throw serviceAbortError();
+        const ctrl=new AbortController(),abort=()=>ctrl.abort();signal?.addEventListener('abort',abort,{once:true});
+        let timedOut=false;const timer=setTimeout(()=>{timedOut=true;ctrl.abort();},q.timeoutMs);
+        try{
+            const raw=await requestServiceData(p,'asr',context,ctrl.signal,{rawResponse:true}),id=servicePath(raw,q.jobIdPath);
+            if(!['string','number'].includes(typeof id)||!String(id).trim()||String(id).length>512)throw Error('ASR không trả job ID hợp lệ');
+            report('ASR đã nhận job; đang lấy phụ đề…');
+            while(true){
+                await serviceJobDelay(q.intervalMs,ctrl.signal);
+                const status=await requestServiceData(p,'status',{jobId:String(id)},ctrl.signal,{rawResponse:true}),state=servicePath(status,q.statePath);
+                if(state===undefined||state===null||typeof state==='object')throw Error('Không tìm thấy trạng thái job theo statePath');
+                if(q.errorValues.includes(String(state)))throw Error('Job ASR thất bại: '+serviceRedact(String(status?.message||status?.error||state),p));
+                if(q.doneValues.includes(String(state))){
+                    const data=servicePath(status,q.resultPath||p.requests.status.responsePath||'');
+                    if(data===undefined||data===null)throw Error('Job hoàn thành nhưng thiếu phụ đề theo resultPath');
+                    return data;
+                }
+                report('ASR đang xử lý · '+serviceRedact(String(state),p).slice(0,80));
+            }
+        }catch(e){if(timedOut)throw Error('Hết thời gian chờ job ASR');throw e;}
+        finally{clearTimeout(timer);signal?.removeEventListener('abort',abort);}
     }
     function serviceInteractionParts(json){return (json.steps||[]).filter(s=>s.type==='model_output').flatMap(s=>s.content||[]);}
 
@@ -2026,9 +2076,9 @@
         if(p.requests?.asr?.bodyType==='json'){const bytes=new Uint8Array(await blob.arrayBuffer());let str='';for(let i=0;i<bytes.length;i+=8192)str+=String.fromCharCode(...bytes.subarray(i,i+8192));context.audioBase64=btoa(str);}
         asrCheck(signal);return context;
     }
-    async function asrRequestSegment(p,blob,from,to,signal){
+    async function asrRequestSegment(p,blob,from,to,signal,report){
         const context=await asrAudioContext(p,blob,signal);
-        const result=await requestServiceData(p,'asr',context,signal);asrCheck(signal);return asrTimestampCues(result,from,to,p.requests?.asr?.timeUnit);
+        const result=await requestAsrResult(p,context,signal,report);asrCheck(signal);return asrTimestampCues(result,from,to,p.polling?p.requests?.status?.timeUnit:p.requests?.asr?.timeUnit);
     }
     // VAD only selects boundaries: never discard audio or compress its timeline.
     const asrVadVersion='silero-v5-ort-1.20.1-boundary-v1';
@@ -2090,8 +2140,8 @@
         const chunks=plan||asrPlanChunks(pcm.length,chunk),total=chunks.length,cues=checkpoint?.cues?.slice()||[];
         for(let i=checkpoint?.next||0;i<total;i++){
             asrCheck(signal);const {from,to}=chunks[i],blob=asrWav(pcm.subarray(from,to));let result,lastError;
-            for(const p of providers){asrCheck(signal);try{report('ASR '+(i+1)+'/'+total+' · '+p.displayName);result=await asrRequestSegment(p,blob,from,to,signal);break;}catch(e){asrCheck(signal);lastError=Error(serviceRedact(e.message||String(e),p));}}
-            if(!result)throw lastError||Error('Chưa chọn model ASR');cues.push(...result);await save({next:i+1,cues});
+            for(const p of providers){asrCheck(signal);try{report('ASR '+(i+1)+'/'+total+' · '+p.displayName);result=await asrRequestSegment(p,blob,from,to,signal,report);break;}catch(e){asrCheck(signal);lastError=Error(serviceRedact(e.message||String(e),p));}}
+            if(!result)throw lastError||Error('Chưa chọn model ASR');for(const cue of result)cues.push({...cue,id:cues.length});await save({next:i+1,cues});
         }return cues;
     }
 
@@ -2572,7 +2622,7 @@
         const keysLabel=label('API keys / token',keys),reveal=make('button','Sửa API key / token');reveal.type='button';const revealLabel=make('div');revealLabel.append(reveal);
         keysLabel.hidden=true;reveal.onclick=()=>{keysLabel.hidden=!keysLabel.hidden;keys.style.webkitTextSecurity='none';reveal.textContent=keysLabel.hidden?'Sửa API key / token':'Ẩn API key / token';};
         const tools=make('div','','wvServiceActions'),format=make('button','Định dạng'),copy=make('button','Sao chép config'),validate=make('button','Kiểm tra JSON');tools.append(format,copy,validate);
-        const help=make('details');help.append(make('summary','Hướng dẫn config'),make('small','preset: openai / gemini / http / android / stv / edge / speech. kind: translation / tts / subtitle / image / asr / ocr. Model có thể có capabilities. requests chứa từng tác vụ (translation, tts, subtitle, image, asr, voices, models, status); path cùng host, method, template, responseType, responsePath, timeUnit. limits: rpm, tpm, concurrency, timeoutMs. Giữ id hiện có để giữ lựa chọn và giọng đã lưu; bỏ id khi thêm model mới. ASR: requests.asr hỗ trợ bodyType multipart, binary hoặc json; timestamp bắt buộc khi chạy video; kiểm thử trả JSON thô, kể cả job_id. OCR chưa có runtime; status chỉ kiểm tra thủ công. JSON không chứa API keys; header/body tùy chỉnh vẫn có thể chứa bí mật.'));
+        const help=make('details');help.append(make('summary','Hướng dẫn config'),make('small','preset: openai / gemini / http / android / stv / edge / speech. kind: translation / tts / subtitle / image / asr / ocr. Model có thể có capabilities. requests chứa từng tác vụ (translation, tts, subtitle, image, asr, voices, models, status); path cùng host, method, template, responseType, responsePath, timeUnit. limits: rpm, tpm, concurrency, timeoutMs. Giữ id hiện có để giữ lựa chọn và giọng đã lưu; bỏ id khi thêm model mới. ASR: requests.asr hỗ trợ bodyType multipart, binary hoặc json; timestamp bắt buộc khi chạy video; kiểm thử trả JSON thô, kể cả job_id. OCR chưa có runtime. ASR job: thêm requests.status và polling {jobIdPath,statePath,resultPath,doneValues,errorValues,intervalMs,timeoutMs}. Status kiểm tra thủ công bằng job ID; ASR tự polling khi cấu hình đủ. JSON không chứa API keys; header/body tùy chỉnh vẫn có thể chứa bí mật.'));
         const test=make('details');test.append(make('summary','Kiểm tra request / nghe thử'));
         const refresh=make('button','Đọc config'),operation=make('select'),sample=make('textarea');sample.rows=2;sample.placeholder='Văn bản / URL video / URL ảnh / job ID';operation.setAttribute('aria-label','Tác vụ thử');
         const audioMode=make('select'),audioFile=make('input');audioMode.setAttribute('aria-label','Nguồn audio thử');audioMode.add(new Option('URL audio','url'));audioMode.add(new Option('File audio','file'));audioFile.type='file';audioFile.accept='audio/*,.mp3,.wav,.m4a,.aac,.ogg,.opus,.flac,.webm';audioFile.setAttribute('aria-label','Chọn file audio');
