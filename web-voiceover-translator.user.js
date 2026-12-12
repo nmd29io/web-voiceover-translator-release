@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web Voice-over Translator (Preview)
 // @namespace    https://github.com/nmd29io/web-voiceover-translator
-// @version      0.1.40
+// @version      0.1.41
 // @author       nmd29io
 // @description  Subtitle translation and synchronized voice-over for web videos.
 // @homepageURL  https://github.com/nmd29io/web-voiceover-translator-release
@@ -36,7 +36,7 @@
 
 (function () {
     'use strict';
-    const VERSION = '0.1.40';
+    const VERSION = '0.1.41';
 
     // With @grant, the script runs in an isolated sandbox.
     // Use unsafeWindow to access page data and hook fetch/XHR.
@@ -748,14 +748,16 @@
     function onServiceRegistryChange(listener){serviceListeners.add(listener);return ()=>serviceListeners.delete(listener);}
     function saveServiceRecords(records){
         const next=validateServiceRecords(records);
+        const routeVersions=records=>new Map(records.flatMap(s=>s.models.flatMap(m=>m.capabilities.map(k=>[serviceRouteId(m,k),String(s.revision)+':'+String(m.revision)]))));
+        const before=routeVersions(services),after=routeVersions(next),changed=new Set([...before.keys(),...after.keys()].filter(id=>before.get(id)!==after.get(id)));
         GM_setValue(serviceStorageKey,{version:2,services:next,nativeTts:true,migrationSkipped:serviceMigrationSkipped});
         services=next;serviceRegistryIssue=serviceMigrationNotice();
-        for(const listener of serviceListeners){try{listener();}catch(e){console.warn('[Web Voice-over] Không cập nhật được giao diện dịch vụ:',e?.message||'Error');}}
+        for(const listener of serviceListeners){try{listener({changed});}catch(e){console.warn('[Web Voice-over] Không cập nhật được giao diện dịch vụ:',e?.message||'Error');}}
     }
 
 
     // Compact editable JSON. The normalized registry remains the only runtime schema.
-    // Credentials and internal revision stamps are deliberately excluded from the editor.
+    // API keys and revision stamps are excluded; custom headers/templates may still contain credentials.
     function serviceConfigObject(record){
         const result={name:record.name,preset:record.type||record.preset};
         const json=v=>typeof v==='string'?JSON.parse(v):v;
@@ -803,8 +805,15 @@
         if(!Object.hasOwn(servicePresetTransport,type)||source.type&&source.preset&&source.type!==source.preset)throw Error('Preset không hợp lệ: openai, gemini, http, stv, android, edge, speech');
         if(source.transport&&source.transport!==servicePresetTransport[type])throw Error('Transport không tương thích với preset');
         if(typeof source.name!=='string'||!source.name.trim())throw Error('Nhập name của dịch vụ');
-        if(!Array.isArray(source.models)||!source.models.length)throw Error('models phải là mảng có ít nhất một model');
+        if(!Array.isArray(source.models))throw Error('models phải là mảng');
+        if(!source.models.length&&!previous)throw Error('Thêm ít nhất một model');
         if(source.models.length>100)throw Error('Tối đa 100 model mỗi dịch vụ');
+        if(source.keyRequired!==undefined&&typeof source.keyRequired!=='boolean')throw Error('keyRequired phải là true hoặc false');
+        if(source.method!==undefined&&!['GET','POST','PUT','PATCH','DELETE'].includes(source.method))throw Error('method không hợp lệ');
+        const stringFields=(v,keys,label)=>{for(const k of keys)if(v[k]!==undefined&&typeof v[k]!=='string')throw Error(label+'.'+k+' phải là chuỗi');};
+        const range=(v,k,min,max,label)=>{if(v[k]!==undefined&&(!Number.isInteger(v[k])||v[k]<min||v[k]>max))throw Error(label+'.'+k+' phải là số nguyên '+min+'–'+max);};
+        stringFields(source,['name','preset','type','transport','endpoint','proxy','method'],'Dịch vụ');
+        if(source.keyRequired&&!keys?.some(k=>String(k).trim())&&!['edge','speech'].includes(type))throw Error('Dịch vụ yêu cầu API key');
         const oldModels=new Map((previous?.models||[]).map(m=>[m.id,m]));
         const models=source.models.map((m,i)=>{
             const label='Model '+(i+1);
@@ -815,21 +824,49 @@
             if(m.capabilities!==undefined&&(!Array.isArray(m.capabilities)||m.capabilities.some(c=>!serviceCapabilities.includes(c))))throw Error(label+': capabilities không hợp lệ');
             const old=oldModels.get(m.id);
             if(old&&old.kind!==m.kind)throw Error(label+': không đổi kind của ID đã có; tạo model mới để đổi chức năng chính');
-            if(m.prompts!==undefined)fields(m.prompts,['single','batch','tts'],label+' prompts');
-            if(m.limits!==undefined)fields(m.limits,['rpm','tpm','concurrency','timeoutMs'],label+' limits');
+            stringFields(m,['name','kind','model','voice','format','responseType','responsePath','audioMime','reasoning'],label);
+            if(m.supportsReasoning!==undefined&&typeof m.supportsReasoning!=='boolean')throw Error(label+'.supportsReasoning phải là true hoặc false');
+            range(m,'sampleRate',8000,192000,label);range(m,'channels',1,8,label);
+            if(m.prompts!==undefined){fields(m.prompts,['single','batch','tts'],label+' prompts');stringFields(m.prompts,['single','batch','tts'],label+'.prompts');}
+            if(m.limits!==undefined){fields(m.limits,['rpm','tpm','concurrency','timeoutMs'],label+' limits');for(const [k,min,max] of [['rpm',0,1000000],['tpm',0,1000000000],['concurrency',1,32],['timeoutMs',1000,300000]])range(m.limits,k,min,max,label+'.limits');}
             if(m.requests!==undefined){
                 fields(m.requests,[...serviceCapabilities,...serviceAuxiliary],label+' requests');
                 if(!['http','openai','gemini'].includes(type)&&Object.keys(m.requests).length)throw Error(label+': preset này không hỗ trợ request tùy chỉnh');
-                for(const [k,v] of Object.entries(m.requests))fields(v,['path','method','template','responseType','responsePath','timeUnit'],label+' requests.'+k);
+                for(const [k,v] of Object.entries(m.requests)){const at=label+'.requests.'+k;fields(v,['path','method','template','responseType','responsePath','timeUnit'],at);stringFields(v,['path','method','responseType','responsePath','timeUnit'],at);if(v.timeUnit!==undefined&&!['s','ms'].includes(v.timeUnit))throw Error(at+'.timeUnit phải là s hoặc ms');}
             }
             if(m.format!==undefined&&!['auto','mp3','wav','opus','pcm','aac','flac'].includes(m.format))throw Error(label+': format không hợp lệ');
             if(m.responseType!==undefined&&!['auto','json','text','binary','base64','url','pcm','srt','vtt'].includes(m.responseType))throw Error(label+': responseType không hợp lệ');
             const caps=[m.kind,...(m.capabilities||[])];
             if(caps.includes('subtitle')&&!m.requests?.subtitle)throw Error(label+': thiếu requests.subtitle');
             if(['openai','gemini'].includes(type)&&caps.some(c=>['translation','tts','image','asr','ocr'].includes(c))&&(typeof m.model!=='string'||!m.model.trim()))throw Error(label+': thiếu Model ID (model)');
-            return {...m,revision:old?.revision||nextServiceRevision()};
+            // New services pasted from another config receive fresh model IDs.
+            const id=previous?m.id:undefined;
+            const normalized=normalizeServiceModel({...m,id,revision:old?.revision||nextServiceRevision()},type);
+            if(old&&JSON.stringify(normalized)!==JSON.stringify(old))normalized.revision=nextServiceRevision();
+            return normalized;
         });
-        return normalizeServiceRecord({...source,type,id:previous?.id||serviceId('service'),apiKeys:keys||[],models,revision:nextServiceRevision()});
+        const record=normalizeServiceRecord({...source,type,id:previous?.id||serviceId('service'),apiKeys:keys||[],models,revision:previous?.revision||nextServiceRevision()});
+        // Model-only edits keep the connection revision, preserving unaffected model caches.
+        if(previous){const connection=r=>{const {models,revision,...rest}=r;return JSON.stringify(rest);};if(connection(record)!==connection(previous))record.revision=nextServiceRevision();}
+        return record;
+    }
+    // Shareable copy excludes literal configured keys and common credential fields.
+    // Preserve template placeholders; the local editor itself is never modified.
+    function serviceConfigShareText(text,keys=[]){
+        let data;try{data=JSON.parse(text);}catch{throw Error('JSON không hợp lệ; sửa trước khi sao chép');}
+        const secrets=keys.filter(Boolean);
+        const clean=s=>{let result=s;for(const secret of secrets)for(const value of [secret,encodeURIComponent(secret)])if(value)result=result.split(value).join('[redacted]');
+            return result.replace(/([?&](?:key|api_key|apikey|access_token|token|signature|sig)=)([^&#\s]+)/gi,(all,prefix,v)=>v.includes('{{')?all:prefix+'[redacted]').replace(/(Bearer\s+)[A-Za-z0-9._~+\/-]+/gi,'$1[redacted]');};
+        function walk(v,key=''){
+            if(typeof v==='string'){
+                if(/authorization|api[-_]?key|token|secret|password|cookie|credential|signature/i.test(key)&&v&&!v.includes('{{'))return '[redacted]';
+                return clean(v);
+            }
+            if(Array.isArray(v))return v.map(x=>walk(x,key));
+            if(v&&typeof v==='object')return Object.fromEntries(Object.entries(v).filter(([k])=>!['apiKeys','apiKey'].includes(k)).map(([k,x])=>[k,walk(x,k)]));
+            return v;
+        }
+        return JSON.stringify(walk(data),null,2);
     }
     function serviceConfigTemplate(preset){
         if(preset==='gemini')return gemini38TtsTemplate();
@@ -1465,7 +1502,11 @@
         for(const id of ['voices','edgeVoice','sourceLanguage','targetLanguage'])$(id)?.addEventListener('change',stopTest);
         root.addEventListener('wv-ui-change',event=>{if(!event.detail?.open||event.detail.page!=='engine')stopTest();});
         document.addEventListener('freeze',stopTest);
-        onServiceRegistryChange(routingChanged);
+        onServiceRegistryChange(change=>{
+            const before=[engine.value,fallback.value];options();persist();
+            if(!change||before.some((id,i)=>change.changed.has(id)||id!==[engine.value,fallback.value][i])){routingChanged();return;}
+            refreshTtsVoiceUI();
+        });
         const catalogs=new Map(),pendingCatalogs=new Map();
         const languageNote=make('small');engine.before(languageNote);
         const geminiVoices='Zephyr Puck Charon Kore Fenrir Leda Orus Aoede Callirrhoe Autonoe Enceladus Iapetus Umbriel Algieba Despina Erinome Algenib Rasalgethi Laomedeia Achernar Alnilam Schedar Gacrux Pulcherrima Achird Zubenelgenubi Vindemiatrix Sadachbia Sadaltager Sulafat'.split(' ');
@@ -1812,13 +1853,13 @@
         }catch(e){if(current()){const error='API phụ đề: '+serviceRedact(e.message,p);subtitleApiCache={signature,track:null,error};status(error);}return null;}
         finally{if(subtitleApiController===ctrl)subtitleApiController=null;}
     }
-    function refreshSubtitleApiOptions(){
+    function refreshSubtitleApiOptions(change){
         const select=$('wvSubtitleProvider');if(!select)return;
         let selected=select.value;if(!select.options.length)try{selected=localStorage.getItem('wv-subtitle-api')||'';}catch{}
         const models=serviceProviders('subtitle').filter(p=>p.requests?.subtitle);
         select.replaceChildren(new Option('Không dùng',''),...models.map(p=>new Option(p.displayName,p.id)));
         select.value=models.some(p=>p.id===selected)?selected:'';
-        if(selected!==select.value||subtitleApiCache||subtitleApiController){cancelSubtitleApi();if(typeof scheduleSubtitleDiscovery==='function')scheduleSubtitleDiscovery();}
+        if(selected!==select.value||(!change||change.changed.has(selected))&&(subtitleApiCache||subtitleApiController)){cancelSubtitleApi();if(typeof scheduleSubtitleDiscovery==='function')scheduleSubtitleDiscovery();}
     }
     function trackLanguage(t){return t?.overrideLang||t?.detectedLang||normalizeLanguage(t?.lan);}
     function trackLabel(t,i){const lang=trackLanguage(t),name=t.lan_doc||'Phụ đề '+(i+1);return name+' · '+languageName(lang)+' ('+lang+')'+(t.source?' · '+t.source:'');}
@@ -2252,15 +2293,16 @@
         const wrap=make('div','','group wvServiceManager'),list=make('div'),form=make('div','','wvConfigForm'),statusLine=make('small','','wvServiceStatus');
         wrap.id='wvServiceManager';statusLine.id='serviceManagerStatus';statusLine.setAttribute('role','status');form.hidden=true;
         wrap.append(list,form,statusLine);$('fallbackProvider').closest('label').after(wrap);
-        const style=make('style');style.textContent='.wvServiceManager{min-width:0}.wvServiceManager [hidden]{display:none!important}.wvConfigRow{display:flex;align-items:center;gap:6px;margin:4px 0}.wvConfigRow>button:first-child{flex:1;text-align:left;min-width:0;white-space:normal;overflow-wrap:anywhere}.wvConfigRow small{display:block;font-weight:normal;color:#aab1bc}.wvConfigForm label{display:block!important;margin:6px 0}.wvConfigForm textarea,.wvConfigForm select,.wvConfigForm input:not([type=checkbox]){box-sizing:border-box;max-width:none!important;width:100%!important}.wvConfigText{font:12px/1.45 monospace!important;min-height:220px!important;height:38vh;max-height:52vh!important;resize:vertical;white-space:pre;overflow:auto;tab-size:2;overscroll-behavior:contain;touch-action:pan-x pan-y}.wvConfigKeys{min-height:38px!important;max-height:90px!important;resize:vertical}.wvServiceStatus,.wvConfigResult{white-space:pre-wrap;overflow-wrap:anywhere}.wvConfigResult{font:11px/1.4 monospace;max-height:160px;overflow:auto}.wvServiceActions{display:flex;flex-wrap:wrap;gap:4px}.wvConfigForm details{margin:6px 0}';root.append(style);
+        const style=make('style');style.textContent='.wvServiceManager{min-width:0}.wvServiceManager [hidden]{display:none!important}.wvConfigRow{display:flex;align-items:center;gap:6px;margin:4px 0}.wvConfigRow select{flex:1;min-width:0;width:0!important}.wvConfigRow>button:first-child{flex:1;text-align:left;min-width:0;white-space:normal;overflow-wrap:anywhere}.wvConfigRow small{display:block;font-weight:normal;color:#aab1bc}.wvConfigForm label{display:block!important;margin:6px 0}.wvConfigForm textarea,.wvConfigForm select,.wvConfigForm input:not([type=checkbox]){box-sizing:border-box;max-width:none!important;width:100%!important}.wvConfigText{font:12px/1.45 monospace!important;min-height:180px!important;height:40vh;max-height:52vh!important;resize:vertical;white-space:pre-wrap;overflow-wrap:anywhere;overflow:auto;tab-size:2;overscroll-behavior:auto;touch-action:pan-y}@media(pointer:coarse){.wvConfigText{font-size:16px!important;resize:none}}.wvConfigKeys{min-height:38px!important;max-height:90px!important;resize:vertical}.wvServiceStatus,.wvConfigResult{white-space:pre-wrap;overflow-wrap:anywhere}.wvConfigResult{font:11px/1.4 monospace;max-height:160px;overflow:auto}.wvServiceActions{display:flex;flex-wrap:wrap;gap:4px}.wvConfigForm details{margin:6px 0}';root.append(style);
         const add=make('button','+ Thêm dịch vụ'),preset=make('select');preset.setAttribute('aria-label','Mẫu config');
         const presetNames=[['openai','OpenAI-compatible'],['gemini','Gemini 3.8 TTS'],['http','Custom HTTP'],['subtitle','Subtitle API'],['android','Android Bridge'],['edge','Edge TTS'],['speech','Web Speech'],['stv','Sáng Tác Việt']];
         preset.replaceChildren(...presetNames.map(([v,n])=>new Option(n,v)));
         const label=(text,el)=>{const l=make('label',text);l.append(el);return l;};
         const presetRow=make('div','','wvConfigRow');presetRow.append(preset,add);
-        const editor=make('textarea','','wvConfigText');editor.spellcheck=false;editor.autocomplete='off';editor.autocapitalize='off';editor.wrap='off';editor.setAttribute('aria-label','JSON config');editor.rows=14;
+        const editor=make('textarea','','wvConfigText');editor.spellcheck=false;editor.autocomplete='off';editor.autocapitalize='off';editor.wrap='soft';editor.setAttribute('aria-label','JSON config');editor.rows=14;
         const keys=make('textarea','','wvConfigKeys');keys.rows=2;keys.spellcheck=false;keys.autocomplete='off';keys.autocapitalize='off';keys.style.webkitTextSecurity='disc';keys.placeholder='Mỗi dòng một key hoặc token';
-        const keysLabel=label('API keys / token',keys),reveal=make('input');reveal.type='checkbox';const revealLabel=label('Hiện khóa',reveal);reveal.onchange=()=>{keys.style.webkitTextSecurity=reveal.checked?'none':'disc';};
+        const keysLabel=label('API keys / token',keys),reveal=make('button','Sửa API key / token');reveal.type='button';const revealLabel=make('div');revealLabel.append(reveal);
+        keysLabel.hidden=true;reveal.onclick=()=>{keysLabel.hidden=!keysLabel.hidden;keys.style.webkitTextSecurity='none';reveal.textContent=keysLabel.hidden?'Sửa API key / token':'Ẩn API key / token';};
         const tools=make('div','','wvServiceActions'),format=make('button','Định dạng'),copy=make('button','Sao chép config'),validate=make('button','Kiểm tra JSON');tools.append(format,copy,validate);
         const help=make('details');help.append(make('summary','Hướng dẫn config'),make('small','preset: openai / gemini / http / android / stv / edge / speech. kind: translation / tts / subtitle / image / asr / ocr. Model có thể có capabilities. requests chứa từng tác vụ (translation, tts, subtitle, image, voices, models, status); path cùng host, method, template, responseType, responsePath, timeUnit. limits: rpm, tpm, concurrency, timeoutMs. Giữ id hiện có để giữ lựa chọn và giọng đã lưu; bỏ id khi thêm model mới. ASR/OCR chưa có runtime; status chỉ kiểm tra thủ công. JSON không chứa API keys; header/body tùy chỉnh vẫn có thể chứa bí mật.'));
         const test=make('details');test.append(make('summary','Kiểm tra request / nghe thử'));
@@ -2268,8 +2310,8 @@
         const testRun=make('button','Chạy thử'),preview=make('button','Xem request'),stopButton=make('button','Dừng'),testActions=make('div','','wvServiceActions'),result=make('pre','','wvConfigResult');
         testActions.append(testRun,preview,stopButton);test.append(refresh,operation,sample,testActions,result);
         const actions=make('div','','wvServiceActions'),save=make('button','Lưu config'),cancel=make('button','Hủy');actions.append(save,cancel);
-        form.append(keysLabel,revealLabel,editor,tools,help,test,actions);
-        let serviceEdit='',selectedService='',activeFormActions=null,originalText='',originalKeys='',testController=null,testAudio=null,testUrl=null,routeSignature='';
+        form.append(editor,tools,revealLabel,keysLabel,help,test,actions);
+        let serviceEdit='',selectedService='',activeFormActions=null,originalText='',originalKeys='',testController=null,testAudio=null,testUrl=null,testRecord=null,draftDirty=true;
         const currentService=()=>serviceRecords().find(s=>s.id===serviceEdit);
         const readKeys=()=>keys.value.split(/\r?\n/).map(k=>k.trim()).filter(Boolean);
         function draft(){return serviceConfigDraft(editor.value,currentService(),readKeys());}
@@ -2281,13 +2323,13 @@
             testRun.disabled=false;
         }
         wrap.stopTests=stopTests;
-        function closeForms(){stopTests();activeFormActions=null;form.hidden=true;list.hidden=false;serviceEdit=selectedService='';editor.value=keys.value=originalText=originalKeys='';reveal.checked=false;keys.style.webkitTextSecurity='disc';test.open=false;result.textContent='';routeSignature='';operation.replaceChildren();notifyForms();}
-        wrap.closeActiveForm=()=>{if(activeFormActions){closeForms();statusLine.textContent='';return true;}if(selectedService){selectedService='';render();notifyForms(true);return true;}return false;};
+        function closeForms(){stopTests();activeFormActions=null;form.hidden=true;list.hidden=false;serviceEdit=selectedService='';editor.value=keys.value=originalText=originalKeys='';keysLabel.hidden=true;reveal.textContent='Sửa API key / token';test.open=false;result.textContent='';sample.value='';testRecord=null;draftDirty=true;operation.replaceChildren();notifyForms();}
+        wrap.closeActiveForm=()=>{if(activeFormActions){if((editor.value!==originalText||keys.value!==originalKeys)&&!confirm('Bỏ thay đổi chưa lưu?'))return true;closeForms();statusLine.textContent='';return true;}if(selectedService){selectedService='';render();notifyForms(true);return true;}return false;};
         wrap.getFormControls=()=>({actions:activeFormActions,status:activeFormActions?statusLine:null});
         wrap.viewTitle=()=>activeFormActions?(currentService()?.name||'Thêm dịch vụ')+' · Config':'Dịch vụ';
         wrap.resetView=()=>{closeForms();render();};
         function keyVisibility(){
-            try{const c=JSON.parse(editor.value),p=c.preset||c.type;keysLabel.hidden=revealLabel.hidden=['edge','speech','stv'].includes(p)&&!keys.value;}catch{}
+            try{const c=JSON.parse(editor.value),p=c.preset||c.type;revealLabel.hidden=['edge','speech'].includes(p)&&!keys.value;if(revealLabel.hidden)keysLabel.hidden=true;reveal.textContent=keysLabel.hidden?'API key / token · '+readKeys().length+' đã lưu':'Ẩn API key / token';}catch{}
         }
         function openService(service,template='openai'){
             closeForms();serviceEdit=service?.id||'';editor.value=serviceConfigText(service||serviceConfigTemplate(template));keys.value=(service?.apiKeys||[]).join('\n');
@@ -2305,20 +2347,21 @@
             list.append(presetRow);
         }
         add.onclick=()=>openService(null,preset.value);
-        cancel.onclick=()=>{closeForms();statusLine.textContent='';};
-        editor.oninput=()=>{stopTests();routeSignature='';operation.replaceChildren();keyVisibility();};
-        keys.oninput=()=>{stopTests();};
-        format.onclick=()=>{try{editor.value=JSON.stringify(JSON.parse(editor.value),null,2);statusLine.textContent='Đã định dạng JSON';}catch(e){statusLine.textContent='JSON không hợp lệ: '+e.message;}};
-        copy.onclick=async()=>{try{if(!confirm('Sao chép config? Kiểm tra bí mật trong headers và template. API keys riêng không được sao chép.'))return;await navigator.clipboard.writeText(editor.value);statusLine.textContent='Đã sao chép config';}catch(e){statusLine.textContent='Không sao chép được; hãy chọn và sao chép văn bản.';}};
+        cancel.onclick=()=>wrap.closeActiveForm();
+        function dirtyDraft(){if(testController||testAudio)stopTests();draftDirty=true;testRecord=null;result.textContent='';}
+        editor.oninput=dirtyDraft;
+        keys.oninput=dirtyDraft;
+        editor.onblur=keyVisibility;keys.onblur=keyVisibility;
+        format.onclick=()=>{try{editor.value=JSON.stringify(JSON.parse(editor.value),null,2);dirtyDraft();keyVisibility();statusLine.textContent='Đã định dạng JSON';}catch(e){statusLine.textContent='JSON không hợp lệ: '+e.message;}};
+        copy.onclick=async()=>{try{const shared=serviceConfigShareText(editor.value,readKeys());if(!confirm('Sao chép config chia sẻ? Các khóa nhận diện được đã che; kiểm tra bí mật tùy chỉnh trước khi gửi.'))return;await navigator.clipboard.writeText(shared);statusLine.textContent='Đã sao chép config chia sẻ';}catch(e){statusLine.textContent='Không sao chép được: '+e.message;}};
         validate.onclick=()=>{try{const record=draft();validateServiceRecords([...serviceRecords().filter(s=>s.id!==record.id),record]);statusLine.textContent='Config hợp lệ · '+record.models.length+' model';}catch(e){statusLine.textContent=e.message;}};
         save.onclick=()=>{try{
             if(editor.value===originalText&&keys.value===originalKeys&&serviceEdit){closeForms();statusLine.textContent='Không có thay đổi';return;}
             const old=currentService(),record=draft();
             if(old){const missing=old.models.filter(m=>!record.models.some(x=>x.id===m.id));if(missing.length&&!confirm('Config bỏ '+missing.length+' model. Lựa chọn và cache gắn với ID cũ có thể mất. Tiếp tục?'))return;if(old.type!==record.type&&!confirm('Đổi preset của dịch vụ? Kiểm tra API key và endpoint trước khi tiếp tục.'))return;}
-            saveServiceRecords([...serviceRecords().filter(s=>s.id!==record.id),record]);closeForms();statusLine.textContent='Đã lưu '+record.name;
+            const records=serviceRecords();saveServiceRecords(old?records.map(s=>s.id===record.id?record:s):[...records,record]);closeForms();statusLine.textContent='Đã lưu '+record.name;
         }catch(e){statusLine.textContent=e.message;}};
         // Resolve a draft for testing without writing configuration or changing active models.
-        let testRecord=null;
         function testRoutes(record){
             const routes=[];
             for(const m of record.models){
@@ -2330,15 +2373,16 @@
             testRecord=draft();const routes=testRoutes(testRecord),old=operation.value;
             operation.replaceChildren(...routes.map(({m,k},i)=>new Option(m.name+' · '+serviceCapabilityLabel[k],String(i))));
             if(routes[Number(old)])operation.value=old;
-            routeSignature=editor.value+'\n'+keys.value;result.textContent='';
+            draftDirty=false;result.textContent='';
             if(!routes.length)throw Error('Không có tác vụ hỗ trợ kiểm tra');
             const kind=routes[Number(operation.value)||0].k;
             sample.value=kind==='tts'?'Xin chào, đây là giọng đọc thử.':kind==='translation'?'Translate Hello into Vietnamese. Return only the translation.':'';
         }
-        refresh.onclick=()=>{try{readTestConfig();statusLine.textContent='Đã đọc config thử';}catch(e){statusLine.textContent=e.message;}};
+        test.ontoggle=()=>{if(test.open&&draftDirty)try{readTestConfig();}catch(e){statusLine.textContent=e.message;}};
+        refresh.onclick=()=>{try{stopTests();readTestConfig();statusLine.textContent='Đã đọc config thử';}catch(e){statusLine.textContent=e.message;}};
         operation.onchange=()=>{stopTests();result.textContent='';const kind=testRecord&&testRoutes(testRecord)[Number(operation.value)]?.k;sample.value=kind==='tts'?'Xin chào, đây là giọng đọc thử.':kind==='translation'?'Translate Hello into Vietnamese. Return only the translation.':'';};
         function testDraft(){
-            if(routeSignature!==editor.value+'\n'+keys.value||!testRecord)readTestConfig();
+            if(draftDirty||!testRecord){readTestConfig();throw Error('Đã đọc config mới. Chọn tác vụ và nhập dữ liệu thử, rồi bấm lại.');}
             const route=testRoutes(testRecord)[Number(operation.value)||0];if(!route)throw Error('Chọn tác vụ');
             const p=flattenServiceModel(testRecord,route.m,route.k),text=sample.value.trim(),kind=route.k;
             if(!text&&!['voices','models'].includes(kind))throw Error('Nhập dữ liệu thử');
@@ -2367,9 +2411,15 @@
             }catch(e){if(!ctrl||testController===ctrl){statusLine.textContent='Lỗi: '+(d?serviceRedact(e.message,d.p):e.message);stopTests();}}
         };
         $('ttsToggle').addEventListener('click',stopTests);window.addEventListener('pagehide',stopTests);
-        function applyChanges(){refreshTranslationServiceOptions();if(typeof refreshSubtitleApiOptions==='function')refreshSubtitleApiOptions();invalidateTranslation();stop();reposition();if(typeof loadVoices==='function')loadVoices();wake();}
+        function applyChanges(change){
+            const ids=['primaryProvider','fallbackProvider'],before=ids.map(id=>$(id)?.value);
+            refreshTranslationServiceOptions();
+            const affected=!change||ids.some((id,i)=>before[i]!==$(id)?.value||change.changed.has(before[i]));
+            if(typeof refreshSubtitleApiOptions==='function')refreshSubtitleApiOptions(change);
+            if(affected){invalidateTranslation();stop();reposition();if(typeof loadVoices==='function')loadVoices();wake();}
+        }
         refreshTranslationServiceOptions(true);render();statusLine.textContent=serviceRegistryIssue;
-        onServiceRegistryChange(()=>{stopTests();render();applyChanges();});
+        onServiceRegistryChange(change=>{stopTests();render();applyChanges(change);});
     }
 
     // Universal launcher. Preserve the live settings controls and handlers.
