@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web Voice-over Translator (Preview)
 // @namespace    https://github.com/nmd29io/web-voiceover-translator
-// @version      0.1.32
+// @version      0.1.33
 // @author       nmd29io
 // @description  Subtitle translation and synchronized voice-over for web videos.
 // @homepageURL  https://github.com/nmd29io/web-voiceover-translator-release
@@ -36,7 +36,7 @@
 
 (function () {
     'use strict';
-    const VERSION = '0.1.32';
+    const VERSION = '0.1.33';
 
     // With @grant, the script runs in an isolated sandbox.
     // Use unsafeWindow to access page data and hook fetch/XHR.
@@ -619,18 +619,24 @@
     }
     function normalizeServiceModel(source,type){
         const kind=source.kind==='tts'?'tts':'translation',limits=source.limits||{},prompts=source.prompts||{};
-        if(['edge','speech'].includes(type)&&kind!=='tts')throw Error('Dịch vụ này chỉ hỗ trợ TTS');
+        if(['edge','speech','android'].includes(type)&&kind!=='tts')throw Error('Dịch vụ này chỉ hỗ trợ TTS');
         if(type==='stv'&&kind!=='translation')throw Error('Sáng Tác Việt chỉ hỗ trợ dịch thuật');
         const model={id:String(source.id||serviceId(kind==='tts'?'tts':'custom')),name:String(source.name||source.model||'Model').trim().slice(0,100),kind,model:String(source.model||'').trim().slice(0,250),voice:String(source.voice||'').trim().slice(0,200),format:['auto','mp3','wav','opus','pcm','aac','flac'].includes(source.format)?source.format:'auto',template:serviceRegistryJson(source.template,'JSON Body'),responseType:String(source.responseType||'auto'),responsePath:String(source.responsePath||'').trim(),audioMime:String(source.audioMime||''),sampleRate:serviceNumber(source.sampleRate,24000,8000,192000),channels:serviceNumber(source.channels,1,1,8),prompts:{single:String(prompts.single||''),batch:String(prompts.batch||''),tts:String(prompts.tts||'')},limits:{rpm:serviceNumber(limits.rpm,0,0,1000000),tpm:serviceNumber(limits.tpm,0,0,1000000000),concurrency:serviceNumber(limits.concurrency,2,1,32),timeoutMs:serviceNumber(limits.timeoutMs,30000,1000,300000)},supportsReasoning:!!source.supportsReasoning,reasoning:source.supportsReasoning?String(source.reasoning||'').trim():'',revision:source.revision||nextServiceRevision()};
         if(!model.name)throw Error('Nhập tên model');
         return model;
     }
     function normalizeServiceRecord(source){
-        const type=['openai','gemini','http','stv','edge','speech'].includes(source.type)?source.type:'openai';
+        const type=['openai','gemini','http','stv','edge','speech','android'].includes(source.type)?source.type:'openai';
         const keys=Array.isArray(source.apiKeys)?source.apiKeys:source.apiKey?[source.apiKey]:[];
         const record={id:String(source.id||serviceId('service')),name:String(source.name||'').trim().slice(0,100),type,endpoint:String(source.endpoint||'').trim(),apiKeys:[...new Set(keys.map(x=>String(x).trim()).filter(Boolean))],keyRequired:!!source.keyRequired,proxy:String(source.proxy||'').trim(),headers:serviceRegistryJson(source.headers,'Headers'),method:String(source.method||'POST').toUpperCase(),models:(source.models||[]).map(m=>normalizeServiceModel(m,type)),revision:source.revision||nextServiceRevision()};
         if(!record.name)throw Error('Nhập tên dịch vụ');
         if(['edge','speech'].includes(type)){record.endpoint=record.proxy=record.headers='';record.apiKeys=[];record.keyRequired=false;return record;}
+        if(type==='android'){
+            record.endpoint='http://127.0.0.1:8765/tts';record.proxy=record.headers='';record.method='POST';record.keyRequired=true;record.apiKeys=record.apiKeys.slice(0,1);
+            if(!/^[a-f0-9]{64}$/.test(record.apiKeys[0]||''))throw Error('Nhập token 64 ký tự từ Android TTS Bridge');
+            for(const m of record.models){m.model='';m.format='wav';m.responseType='binary';m.template=m.responsePath=m.audioMime='';m.limits.concurrency=1;}
+            return record;
+        }
         if(!record.endpoint)throw Error('Nhập API Endpoint');
         serviceRegistryUrl(record.endpoint);
         if(record.proxy){if(!record.proxy.includes('{{url}}'))throw Error('Proxy cần chứa {{url}}');serviceRegistryUrl(record.proxy.replace(/\{\{url\}\}/g,encodeURIComponent('https://example.com/')));}
@@ -737,6 +743,11 @@
     function serviceProxyUrl(p,url){if(!p.proxy)return url;if(!String(p.proxy).includes('{{url}}'))throw Error('Proxy cần chứa {{url}} để nhận URL đích');return serviceUrl(String(p.proxy).replace(/\{\{url\}\}/g,encodeURIComponent(url))).href;}
     function serviceLanguage(kind,p){if(p.language)return p.language;try{return kind==='tts'?voiceLanguage():targetLanguage();}catch{return 'vi';}}
     function serviceBuildRequest(p,kind,text,key=''){
+        if(p.type==='android'){
+            if(kind!=='tts'||! /^[a-f0-9]{64}$/.test(key))throw Error('Android TTS Bridge cần token hợp lệ');
+            const url='http://127.0.0.1:8765/tts',body={text:String(text),voice:p.voice||'',language:serviceLanguage(kind,p)};
+            return {url,endpoint:url,method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},data:JSON.stringify(body),body,kind,responseType:'binary',responsePath:''};
+        }
         if(p.keyRequired&&!key)throw Error('Dịch vụ yêu cầu API key');
         const type=p.type||'openai',vars={apiKey:key,model:p.model||'',text:String(text),voice:p.voice||'',language:serviceLanguage(kind,p),speed:Number(p.speed)||1,format:!p.format||p.format==='auto'?(p.type==='openai'||!p.type?'mp3':''):p.format};
         vars.prompt=String(serviceTemplate(p.prompts?.tts||'',vars));
@@ -876,6 +887,12 @@
             onerror:()=>finish(Error('Network error: kiểm tra endpoint, proxy và quyền kết nối của userscript')),ontimeout:expire,onabort:()=>finish(serviceAbortError())});}
         catch(e){finish(Error(serviceRedact(e.message||String(e),p)));}
     });}
+    async function androidBridgeVoices(p,signal){
+        const key=serviceKeys(p)[0]||'';if(!/^[a-f0-9]{64}$/.test(key))throw Error('Nhập token từ Android TTS Bridge');
+        const r=await serviceHttp({...p,limits:{timeoutMs:8000}},{url:'http://127.0.0.1:8765/voices',method:'GET',headers:{Authorization:'Bearer '+key}},signal);
+        const {json}=serviceParseJson(r,p);if(!Array.isArray(json.voices))throw Error('Bridge trả danh sách giọng không hợp lệ');
+        return json.voices.filter(v=>v&&typeof v.id==='string'&&typeof v.lang==='string').slice(0,2000);
+    }
     function servicePath(object,path){
         if(!path)return object;const normalized=String(path).replace(/^\$\.?/,'').replace(/\[(\d+)\]/g,'.$1');
         if(!/^[A-Za-z0-9_$-]+(?:\.[A-Za-z0-9_$-]+)*$/.test(normalized))throw Error('Response path dùng dạng data.audio hoặc candidates[0].content.parts[0].inlineData.data');
@@ -1934,7 +1951,7 @@
         function details(parent,title){const el=make('details');el.append(make('summary',title));parent.append(el);return el;}
         const serviceTitle=make('b');serviceForm.append(serviceTitle);
         field(serviceForm,serviceFields,'serviceName','Tên dịch vụ');
-        field(serviceForm,serviceFields,'type','Giao thức','select',[['openai','OpenAI-compatible'],['gemini','Gemini Native'],['http','Custom HTTP'],['stv','Sáng Tác Việt'],['edge','Edge TTS WebSocket'],['speech','Web Speech API']]);
+        field(serviceForm,serviceFields,'type','Giao thức','select',[['openai','OpenAI-compatible'],['gemini','Gemini Native'],['http','Custom HTTP'],['stv','Sáng Tác Việt'],['edge','Edge TTS WebSocket'],['speech','Web Speech API'],['android','Android Native TTS (Bridge)']]);
         field(serviceForm,serviceFields,'endpoint','API Endpoint','url').placeholder='https://example.com/v1';
         field(serviceForm,serviceFields,'apiKeys','API keys · mỗi dòng một key','textarea');serviceFields.apiKeys.style.webkitTextSecurity='disc';
         const revealKeys=checkbox(serviceForm,serviceFields,'revealKeys','Hiện API keys');revealKeys.onchange=()=>{serviceFields.apiKeys.style.webkitTextSecurity=revealKeys.checked?'none':'disc';};
@@ -1951,6 +1968,7 @@
         field(modelForm,modelFields,'model','Model ID').placeholder='ID chính xác do dịch vụ cung cấp';
         const voiceField=field(modelForm,modelFields,'voice','Voice ID');
         const nativeVoice=field(modelForm,modelFields,'nativeVoice','Giọng đọc','select');nativeVoice.onchange=()=>{voiceField.value=nativeVoice.value;};
+        const bridgeLoad=make('button','Tải giọng từ Android');bridgeLoad.type='button';bridgeLoad.hidden=true;modelForm.append(bridgeLoad);
         const formatField=field(modelForm,modelFields,'format','Audio format','select',[['auto','Tự động'],['mp3','MP3'],['wav','WAV'],['opus','Opus'],['pcm','PCM'],['aac','AAC'],['flac','FLAC']]);
         const promptsDetails=details(modelForm,'Prompt riêng của model');
         field(promptsDetails,modelFields,'promptSingle','Prompt dịch một câu','textarea');
@@ -1972,16 +1990,22 @@
         field(testDetails,modelFields,'testText','Nội dung thử','textarea');
         const testButton=make('button','Test API'),stopButton=make('button','Dừng'),previewButton=make('button','Xem request'),testActions=make('div','','wvServiceActions'),diagnostics=make('pre','','wvServiceDiagnostics');diagnostics.hidden=true;testActions.append(testButton,stopButton,previewButton);testDetails.append(testActions,diagnostics);
         const modelSave=make('button','Lưu model'),modelCancel=make('button','Hủy'),modelActions=make('div','','wvServiceActions');modelActions.append(modelSave,modelCancel);modelForm.append(modelActions);
-        let serviceEdit='',modelService='',modelEdit='',testController=null,testAudio=null,testUrl=null,activeFormActions=null;
+        let serviceEdit='',modelService='',modelEdit='',testController=null,testAudio=null,testUrl=null,activeFormActions=null,bridgeController=null;
         wrap.getFormControls=()=>({actions:activeFormActions,status:activeFormActions?statusLine:null});
         function notifyForms(resetScroll=false){wrap.dispatchEvent(new CustomEvent('wv-service-form',{bubbles:true,detail:{resetScroll}}));}
         const value=(fields,key)=>fields[key].type==='checkbox'?fields[key].checked:fields[key].value;
         const assign=(fields,key,v)=>{if(fields[key].type==='checkbox')fields[key].checked=!!v;else fields[key].value=v??'';};
         function stopTests(){if(testController&&typeof stopSystemVoicePreview==='function')stopSystemVoicePreview();testController?.abort();testController=null;if(testAudio){testAudio.onended=testAudio.onerror=null;testAudio.pause();testAudio.removeAttribute('src');testAudio.load();testAudio=null;}if(testUrl){URL.revokeObjectURL(testUrl);testUrl=null;}testButton.disabled=false;}
         wrap.stopTests=stopTests;
-        function closeForms(){stopTests();for(const menu of list.querySelectorAll('.wvServiceMenu'))menu.closeMenu?.();activeFormActions=null;list.hidden=add.hidden=intro.hidden=false;serviceForm.hidden=modelForm.hidden=true;serviceEdit=modelService=modelEdit='';serviceFields.apiKeys.value='';serviceFields.headers.value='';diagnostics.textContent='';diagnostics.hidden=true;notifyForms();}
+        function closeForms(){bridgeController?.abort();bridgeController=null;bridgeLoad.disabled=false;stopTests();for(const menu of list.querySelectorAll('.wvServiceMenu'))menu.closeMenu?.();activeFormActions=null;list.hidden=add.hidden=intro.hidden=false;serviceForm.hidden=modelForm.hidden=true;serviceEdit=modelService=modelEdit='';serviceFields.apiKeys.value='';serviceFields.headers.value='';diagnostics.textContent='';diagnostics.hidden=true;notifyForms();}
         wrap.closeActiveForm=()=>{if(!activeFormActions)return false;closeForms();statusLine.textContent='';return true;};
-        function syncServiceFields(){const native=['edge','speech'].includes(serviceFields.type.value);for(const k of ['endpoint','apiKeys','revealKeys','keyRequired'])serviceFields[k].closest('label').hidden=native;serviceAdvanced.hidden=native;}
+        function syncServiceFields(){
+            const native=['edge','speech'].includes(serviceFields.type.value),bridge=serviceFields.type.value==='android';
+            for(const k of ['endpoint','apiKeys','revealKeys','keyRequired'])serviceFields[k].closest('label').hidden=native||bridge&&['endpoint','keyRequired'].includes(k);
+            serviceFields.apiKeys.closest('label').firstElementChild.textContent=bridge?'Token Android TTS Bridge':'API keys · mỗi dòng một key';
+            if(bridge){serviceFields.endpoint.value='http://127.0.0.1:8765/tts';serviceFields.keyRequired.checked=true;}
+            serviceAdvanced.hidden=native||bridge;
+        }
         serviceFields.type.onchange=syncServiceFields;
         function openService(service){
             closeForms();serviceEdit=service?.id||'';serviceTitle.textContent=service?'Sửa dịch vụ':'Thêm dịch vụ';
@@ -1994,9 +2018,9 @@
             return normalizeServiceRecord({...(old||{}),id:serviceEdit||serviceId('service'),name:value(serviceFields,'serviceName'),type:value(serviceFields,'type'),endpoint:value(serviceFields,'endpoint'),apiKeys:value(serviceFields,'apiKeys').split(/\r?\n/),keyRequired:value(serviceFields,'keyRequired'),proxy:value(serviceFields,'proxy'),headers:value(serviceFields,'headers'),method:value(serviceFields,'method'),revision:nextServiceRevision()});
         }
         function syncModelFields(resetResponse=false){
-            const service=serviceRecords().find(x=>x.id===modelService),native=['edge','speech'].includes(service?.type),old=modelFields.responseType.value;if(native)modelFields.kind.value='tts';modelFields.kind.disabled=native;modelFields.kind.closest('label').hidden=native;const tts=value(modelFields,'kind')==='tts';
+            const service=serviceRecords().find(x=>x.id===modelService),native=['edge','speech','android'].includes(service?.type),old=modelFields.responseType.value;if(native)modelFields.kind.value='tts';modelFields.kind.disabled=native;modelFields.kind.closest('label').hidden=native;const tts=value(modelFields,'kind')==='tts';
             modelFields.model.closest('label').hidden=native;promptsDetails.hidden=compatibility.hidden=native;previewButton.hidden=native;limitsDetails.hidden=native;voiceField.placeholder=native?'Trống: tự động; default: mặc định (Web Speech)':'Voice ID';
-            nativeVoice.closest('label').hidden=!native;if(native){const available=service.type==='edge'?Object.values(edgeVoiceCatalog).flat().map(v=>[v,v]):[['default','Mặc định hệ thống'],...Array.from(synth?.getVoices?.()||[]).map(v=>[v.voiceURI,v.name+' · '+v.lang])];nativeVoice.replaceChildren(new Option('Tự động theo ngôn ngữ',''),...available.map(([v,n])=>new Option(n,v)));if(voiceField.value&&![...nativeVoice.options].some(o=>o.value===voiceField.value))nativeVoice.add(new Option(voiceField.value+' (đã lưu)',voiceField.value));nativeVoice.value=voiceField.value;}
+            bridgeLoad.hidden=service?.type!=='android';nativeVoice.closest('label').hidden=!native;if(native){const available=service.type==='android'?[['default','Mặc định hệ thống']]:service.type==='edge'?Object.values(edgeVoiceCatalog).flat().map(v=>[v,v]):[['default','Mặc định hệ thống'],...Array.from(synth?.getVoices?.()||[]).map(v=>[v.voiceURI,v.name+' · '+v.lang])];nativeVoice.replaceChildren(new Option('Tự động theo ngôn ngữ',''),...available.map(([v,n])=>new Option(n,v)));if(voiceField.value&&![...nativeVoice.options].some(o=>o.value===voiceField.value))nativeVoice.add(new Option(voiceField.value+' (đã lưu)',voiceField.value));nativeVoice.value=voiceField.value;}
             voiceField.closest('label').hidden=!tts||native;formatField.closest('label').hidden=!tts||native;
             for(const key of ['audioMime','sampleRate','channels','promptTts'])modelFields[key].closest('label').hidden=!tts;
             for(const key of ['promptSingle','promptBatch'])modelFields[key].closest('label').hidden=tts;
@@ -2008,7 +2032,7 @@
         }
         function openModel(service,model){
             closeForms();modelService=service.id;modelEdit=model?.id||'';modelTitle.textContent=service.name+' · '+(model?'Sửa model':'Thêm model');
-            const source=normalizeServiceModel(model||{kind:['edge','speech'].includes(service.type)?'tts':'translation',name:'',model:''},service.type);
+            const source=normalizeServiceModel(model||{kind:['edge','speech','android'].includes(service.type)?'tts':'translation',name:'',model:''},service.type);
             for(const key of ['kind','model','voice','format','template','responsePath','audioMime','sampleRate','channels','supportsReasoning','reasoning'])assign(modelFields,key,source[key]);
             assign(modelFields,'modelName',model?.name||'');
             for(const [key,property] of [['promptSingle','single'],['promptBatch','batch'],['promptTts','tts']])assign(modelFields,key,source.prompts[property]);
@@ -2016,12 +2040,25 @@
             assign(modelFields,'testText',source.kind==='tts'?'Xin chào, đây là giọng đọc thử.':'Translate Hello into Vietnamese. Return only the translation.');
             syncModelFields();modelFields.responseType.value=source.responseType;list.hidden=add.hidden=intro.hidden=true;modelForm.hidden=false;statusLine.textContent='';activeFormActions=modelActions;notifyForms(true);modelFields.modelName.focus({preventScroll:true});
         }
+        bridgeLoad.onclick=async()=>{
+            const service=serviceRecords().find(x=>x.id===modelService);if(service?.type!=='android')return;
+            bridgeController?.abort();const ctrl=new AbortController();bridgeController=ctrl;bridgeLoad.disabled=true;statusLine.textContent='Đang lấy giọng Android…';
+            try{
+                const available=await androidBridgeVoices(service,ctrl.signal);if(bridgeController!==ctrl||ctrl.signal.aborted)return;
+                const selected=voiceField.value;
+                available.sort((a,b)=>Number(b.lang.toLowerCase().split('-')[0]===voiceLanguage())-Number(a.lang.toLowerCase().split('-')[0]===voiceLanguage())||Number(a.network)-Number(b.network)||a.id.localeCompare(b.id));
+                nativeVoice.replaceChildren(new Option('Tự động theo ngôn ngữ',''),new Option('Mặc định hệ thống','default'),...available.map(v=>new Option(v.id+' · '+v.lang+(v.network?' · Online':' · Local'),v.id)));
+                if(selected&&![...nativeVoice.options].some(o=>o.value===selected))nativeVoice.add(new Option(selected+' (đã lưu)',selected));
+                nativeVoice.value=selected;statusLine.textContent=available.length+' giọng Android';
+            }catch(e){if(bridgeController===ctrl&&!ctrl.signal.aborted)statusLine.textContent='Bridge: '+serviceRedact(e.message,service)+' · kiểm tra ứng dụng đã bật';}
+            finally{if(bridgeController===ctrl){bridgeController=null;bridgeLoad.disabled=false;}}
+        };
         function modelDraft(){
             const service=serviceRecords().find(x=>x.id===modelService);if(!service)throw Error('Dịch vụ đã bị xóa');
             const model=normalizeServiceModel({id:modelEdit||serviceId(value(modelFields,'kind')==='tts'?'tts':'custom'),name:value(modelFields,'modelName'),kind:value(modelFields,'kind'),model:value(modelFields,'model'),voice:value(modelFields,'voice'),format:value(modelFields,'format'),template:value(modelFields,'template'),responseType:value(modelFields,'responseType'),responsePath:value(modelFields,'responsePath'),audioMime:value(modelFields,'audioMime'),sampleRate:value(modelFields,'sampleRate'),channels:value(modelFields,'channels'),supportsReasoning:value(modelFields,'supportsReasoning'),reasoning:value(modelFields,'reasoning'),prompts:{single:value(modelFields,'promptSingle'),batch:value(modelFields,'promptBatch'),tts:value(modelFields,'promptTts')},limits:{rpm:value(modelFields,'rpm'),tpm:value(modelFields,'tpm'),concurrency:value(modelFields,'concurrency'),timeoutMs:Number(value(modelFields,'timeout'))*1000},revision:nextServiceRevision()},service.type);
             if(!value(modelFields,'modelName').trim())throw Error('Nhập tên hiển thị model');
             if(['openai','gemini'].includes(service.type)&&!model.model)throw Error('Nhập Model ID');
-            if(model.kind==='tts'&&!['http','edge','speech'].includes(service.type)&&!model.voice)throw Error('Nhập Voice ID');
+            if(model.kind==='tts'&&!['http','edge','speech','android'].includes(service.type)&&!model.voice)throw Error('Nhập Voice ID');
             return {service,model,provider:flattenServiceModel(service,model)};
         }
         function applyChanges(){refreshTranslationServiceOptions();invalidateTranslation();stop();reposition();if(typeof loadVoices==='function')loadVoices();wake();}
@@ -2052,7 +2089,7 @@
         $('ttsToggle').addEventListener('click',stopTests);window.addEventListener('pagehide',stopTests);
         testButton.onclick=async()=>{
             stopTests();let provider,controller;
-            try{({provider}=modelDraft());if(!modelFields.testText.value.trim())throw Error('Nhập nội dung thử');if(provider.kind==='tts'&&(enabled||active))throw Error('Tắt TTS trước khi nghe thử');controller=new AbortController();testController=controller;testButton.disabled=true;statusLine.textContent='Đang kiểm tra cấu hình trong form…';diagnostics.textContent=['edge','speech'].includes(provider.type)?'':JSON.stringify(serviceRequestPreview(provider,provider.kind,modelFields.testText.value),null,2);
+            try{({provider}=modelDraft());if(!modelFields.testText.value.trim())throw Error('Nhập nội dung thử');if(provider.kind==='tts'&&(enabled||active))throw Error('Tắt TTS trước khi nghe thử');controller=new AbortController();testController=controller;testButton.disabled=true;statusLine.textContent='Đang kiểm tra cấu hình trong form…';diagnostics.textContent=['edge','speech','android'].includes(provider.type)?'':JSON.stringify(serviceRequestPreview(provider,provider.kind,modelFields.testText.value),null,2);
                 if(provider.type==='speech'){const sample=modelFields.testText.value;startSystemVoicePreview(provider,sample,message=>{if(testController===controller){statusLine.textContent=message;if(!message.startsWith('Đang'))stopTests();}},sample.trim()==='Xin chào, đây là giọng đọc thử.'?'vi':voiceLanguage());return;}
                 if(provider.kind==='tts'){
                     const blob=await ttsProviderAudio(provider,modelFields.testText.value,controller.signal);if(controller.signal.aborted||testController!==controller)return;
