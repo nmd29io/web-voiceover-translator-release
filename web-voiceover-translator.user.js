@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web Voice-over Translator (Preview)
 // @namespace    https://github.com/nmd29io/web-voiceover-translator
-// @version      0.1.44
+// @version      0.1.45
 // @author       nmd29io
 // @description  Subtitle translation and synchronized voice-over for web videos.
 // @homepageURL  https://github.com/nmd29io/web-voiceover-translator-release
@@ -36,7 +36,7 @@
 
 (function () {
     'use strict';
-    const VERSION = '0.1.44';
+    const VERSION = '0.1.45';
 
     // With @grant, the script runs in an isolated sandbox.
     // Use unsafeWindow to access page data and hook fetch/XHR.
@@ -599,13 +599,26 @@
         window.addEventListener(type, isolateSettingsKeyboard, true);
     }
 
-    // Shared service/model registry. Credentials stay in userscript storage.
-    const serviceStorageKey='wv-services-v2';
-    const serviceListeners=new Set();
-    let serviceRegistryIssue='',serviceMigrationSkipped=0,serviceRevision=Date.now();
+    const servicePresetTransport={openai:'http',gemini:'http',http:'http',stv:'http',android:'http',edge:'websocket',speech:'local'};
+    const serviceCapabilities=['translation','tts','subtitle','image','asr','ocr'];
+    const serviceAuxiliary=['voices','models','status'];
+    const serviceCapabilityLabel={translation:'Dịch văn bản',tts:'TTS',subtitle:'Lấy phụ đề',image:'Dịch ảnh',asr:'ASR',ocr:'OCR',voices:'Lấy giọng',models:'Lấy model',status:'Trạng thái tác vụ'};
+    function serviceAllowedCapabilities(type){return ['edge','speech','android'].includes(type)?['tts']:type==='stv'?['translation']:serviceCapabilities;}
+    // Opt-in template: no default credentials or automatic switch of active TTS.
+    function gemini38TtsTemplate(){
+        return {name:'Gemini 3.8 TTS',type:'gemini',endpoint:'https://generativelanguage.googleapis.com/v1beta/interactions',keyRequired:true,method:'POST',models:[
+            {name:'Flash TTS',kind:'tts',model:'gemini-3.8-flash-tts',voice:'Kore',format:'auto',limits:{concurrency:2,timeoutMs:60000}},
+            {name:'Flash-Lite TTS',kind:'tts',model:'gemini-3.8-flash-lite-tts',voice:'Kore',format:'auto',limits:{concurrency:2,timeoutMs:60000}}
+        ]};
+    }
+    function nativeTtsRecords(){return [{id:'builtin:edge',name:'Microsoft Edge TTS',type:'edge',models:[{id:'edge',name:'Giọng theo ngôn ngữ',kind:'tts',limits:{timeoutMs:20000}}]},{id:'builtin:speech',name:'Web Speech',type:'speech',models:[{id:'system',name:'Giọng hệ thống',kind:'tts',limits:{timeoutMs:15000}}]}];}
+    function defaultServiceRecords(){return [
+        {id:'builtin:index',name:'Index Translate',type:'openai',endpoint:'https://index-translate.bilibili.com/v1/chat/completions',models:[{id:'index',name:'Index 35B',model:'Index-Translate-35B-A3B',kind:'translation'},{id:'index9',name:'Index 9B',model:'Index-Translate-9B',kind:'translation'}]},
+        {id:'builtin:stv',name:'Sáng Tác Việt',type:'stv',endpoint:'https://sangtacviet.com/index.php?ngmar=trans&langhint=chinese',models:[{id:'stv',name:'Trung → Việt',kind:'translation',responseType:'auto',limits:{timeoutMs:10000}}]}
+        ,...nativeTtsRecords()
+    ];}
+
     const serviceClone=value=>JSON.parse(JSON.stringify(value));
-    const serviceId=prefix=>prefix+':'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,9);
-    const nextServiceRevision=()=>++serviceRevision;
     function serviceNumber(value,fallback,min,max){const n=Number(value);return Number.isFinite(n)?Math.max(min,Math.min(max,n)):fallback;}
     function serviceRegistryJson(value,label){
         if(value==null||value==='')return '';
@@ -619,11 +632,6 @@
         if(url.protocol!=='https:'&&!(url.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(url.hostname)))throw Error('Dùng HTTPS hoặc HTTP localhost');
         return url;
     }
-    const servicePresetTransport={openai:'http',gemini:'http',http:'http',stv:'http',android:'http',edge:'websocket',speech:'local'};
-    const serviceCapabilities=['translation','tts','subtitle','image','asr','ocr'];
-    const serviceAuxiliary=['voices','models','status'];
-    const serviceCapabilityLabel={translation:'Dịch văn bản',tts:'TTS',subtitle:'Lấy phụ đề',image:'Dịch ảnh',asr:'ASR',ocr:'OCR',voices:'Lấy giọng',models:'Lấy model',status:'Trạng thái tác vụ'};
-    function serviceAllowedCapabilities(type){return ['edge','speech','android'].includes(type)?['tts']:type==='stv'?['translation']:serviceCapabilities;}
     function normalizeServiceRequests(source,type){
         if(source==null||source==='')return {};
         const raw=typeof source==='string'?JSON.parse(source):source;
@@ -680,19 +688,6 @@
         }
         return record;
     }
-    // Opt-in template: no default credentials or automatic switch of active TTS.
-    function gemini38TtsTemplate(){
-        return {name:'Gemini 3.8 TTS',type:'gemini',endpoint:'https://generativelanguage.googleapis.com/v1beta/interactions',keyRequired:true,method:'POST',models:[
-            {name:'Flash TTS',kind:'tts',model:'gemini-3.8-flash-tts',voice:'Kore',format:'auto',limits:{concurrency:2,timeoutMs:60000}},
-            {name:'Flash-Lite TTS',kind:'tts',model:'gemini-3.8-flash-lite-tts',voice:'Kore',format:'auto',limits:{concurrency:2,timeoutMs:60000}}
-        ]};
-    }
-    function nativeTtsRecords(){return [{id:'builtin:edge',name:'Microsoft Edge TTS',type:'edge',models:[{id:'edge',name:'Giọng theo ngôn ngữ',kind:'tts',limits:{timeoutMs:20000}}]},{id:'builtin:speech',name:'Web Speech',type:'speech',models:[{id:'system',name:'Giọng hệ thống',kind:'tts',limits:{timeoutMs:15000}}]}];}
-    function defaultServiceRecords(){return [
-        {id:'builtin:index',name:'Index Translate',type:'openai',endpoint:'https://index-translate.bilibili.com/v1/chat/completions',models:[{id:'index',name:'Index 35B',model:'Index-Translate-35B-A3B',kind:'translation'},{id:'index9',name:'Index 9B',model:'Index-Translate-9B',kind:'translation'}]},
-        {id:'builtin:stv',name:'Sáng Tác Việt',type:'stv',endpoint:'https://sangtacviet.com/index.php?ngmar=trans&langhint=chinese',models:[{id:'stv',name:'Trung → Việt',kind:'translation',responseType:'auto',limits:{timeoutMs:10000}}]}
-        ,...nativeTtsRecords()
-    ];}
     function serviceMigrationNotice(){return serviceMigrationSkipped?serviceMigrationSkipped+' mục cấu hình cũ không hợp lệ chưa được chuyển đổi. Dữ liệu cũ vẫn được giữ để khôi phục.':'';}
     function migrateServiceRecords(){
         const records=defaultServiceRecords().map(normalizeServiceRecord),modelIds=new Set(records.flatMap(s=>s.models.map(m=>m.id)));
@@ -717,47 +712,6 @@
         const routes=new Set();for(const service of next)for(const model of service.models)for(const kind of model.capabilities){const id=serviceRouteId(model,kind);if(routes.has(id))throw Error('ID tác vụ bị trùng');routes.add(id);}
         return next;
     }
-    function serviceRouteId(model,kind){return kind===model.kind?model.id:model.id+'::'+kind;}
-    let services=[];
-    try{
-        const saved=GM_getValue(serviceStorageKey,null);
-        if(saved!==null){
-            if(saved?.version!==2||!Array.isArray(saved.services))throw Error('Không đọc được cấu hình dịch vụ đã lưu');
-            services=validateServiceRecords(saved.services);if(!saved.nativeTts){const ids=new Set(services.flatMap(s=>[s.id,...s.models.map(m=>m.id)]));services=validateServiceRecords([...services,...nativeTtsRecords().filter(s=>!ids.has(s.id)&&!s.models.some(m=>ids.has(m.id)))]);try{GM_setValue(serviceStorageKey,{...saved,services,nativeTts:true});}catch{}}serviceMigrationSkipped=serviceNumber(saved.migrationSkipped,0,0,1000000);serviceRegistryIssue=serviceMigrationNotice();
-        }else{
-            services=migrateServiceRecords();serviceRegistryIssue=serviceMigrationNotice();
-            try{GM_setValue(serviceStorageKey,{version:2,services,nativeTts:true,migrationSkipped:serviceMigrationSkipped});}catch{serviceRegistryIssue=[serviceRegistryIssue,'Chưa lưu được cấu hình đã chuyển đổi; cấu hình cũ vẫn được giữ.'].filter(Boolean).join(' ');}
-        }
-    }catch(e){serviceRegistryIssue=e.message;}
-    function serviceRecords(){return serviceClone(services);}
-    function serviceModelLabel(service,model){return service.models?.length===1?service.name:model.name;}
-    function flattenServiceModel(service,model,kind=model.kind){
-        const label=serviceModelLabel(service,model);
-        const peers=services.flatMap(s=>s.models.filter(m=>m.id!==model.id&&(m.capabilities||[m.kind]).includes(kind)&&serviceModelLabel(s,m)===label).map(m=>({service:s,model:m})));
-        const qualified=label===service.name?label+' · '+(model.model||model.name):label+' · '+service.name;
-        const duplicate=peers.some(({service:s,model:m})=>(label===s.name?label+' · '+(m.model||m.name):label+' · '+s.name)===qualified);
-        return {...service,...model,...(kind!==model.kind?{template:'',responseType:'auto',responsePath:''}:{}),kind,id:serviceRouteId(model,kind),modelId:model.id,serviceId:service.id,serviceName:service.name,modelName:model.name,displayName:peers.length?qualified+(duplicate?' · '+model.id:''):label,name:service.name+' · '+model.name,apiKey:service.apiKeys?.[0]||'',revision:String(service.revision)+':'+String(model.revision),models:undefined};
-    }
-    function serviceProviders(kind){return services.flatMap(service=>service.models.filter(model=>!kind||(model.capabilities||[model.kind]).includes(kind)).map(model=>flattenServiceModel(service,model,kind||model.kind)));}
-    function serviceProviderFor(id){
-        if(!id)return undefined;
-        for(const service of services)for(const model of service.models){
-            if(model.id===id)return flattenServiceModel(service,model);
-            for(const kind of model.capabilities||[])if(kind!==model.kind&&serviceRouteId(model,kind)===id)return flattenServiceModel(service,model,kind);
-        }
-        return undefined;
-    }
-    function onServiceRegistryChange(listener){serviceListeners.add(listener);return ()=>serviceListeners.delete(listener);}
-    function saveServiceRecords(records){
-        const next=validateServiceRecords(records);
-        const routeVersions=records=>new Map(records.flatMap(s=>s.models.flatMap(m=>m.capabilities.map(k=>[serviceRouteId(m,k),String(s.revision)+':'+String(m.revision)]))));
-        const before=routeVersions(services),after=routeVersions(next),changed=new Set([...before.keys(),...after.keys()].filter(id=>before.get(id)!==after.get(id)));
-        GM_setValue(serviceStorageKey,{version:2,services:next,nativeTts:true,migrationSkipped:serviceMigrationSkipped});
-        services=next;serviceRegistryIssue=serviceMigrationNotice();
-        for(const listener of serviceListeners){try{listener({changed});}catch(e){console.warn('[Web Voice-over] Không cập nhật được giao diện dịch vụ:',e?.message||'Error');}}
-    }
-
-
     // Compact editable JSON. The normalized registry remains the only runtime schema.
     // API keys and revision stamps are excluded; custom headers/templates may still contain credentials.
     function serviceConfigObject(record){
@@ -881,9 +835,55 @@
         return {name:'OpenAI-compatible',type:'openai',endpoint:'https://api.openai.com/v1',keyRequired:true,models:[{name:'Model',kind:'translation',model:'gpt-4o-mini'}]};
     }
 
+    // Shared service/model registry. Credentials stay in userscript storage.
+    const serviceStorageKey='wv-services-v2';
+    const serviceListeners=new Set();
+    let serviceRegistryIssue='',serviceMigrationSkipped=0,serviceRevision=Date.now();
+    const serviceId=prefix=>prefix+':'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,9);
+    const nextServiceRevision=()=>++serviceRevision;
+    function serviceRouteId(model,kind){return kind===model.kind?model.id:model.id+'::'+kind;}
+    let services=[];
+    try{
+        const saved=GM_getValue(serviceStorageKey,null);
+        if(saved!==null){
+            if(saved?.version!==2||!Array.isArray(saved.services))throw Error('Không đọc được cấu hình dịch vụ đã lưu');
+            services=validateServiceRecords(saved.services);if(!saved.nativeTts){const ids=new Set(services.flatMap(s=>[s.id,...s.models.map(m=>m.id)]));services=validateServiceRecords([...services,...nativeTtsRecords().filter(s=>!ids.has(s.id)&&!s.models.some(m=>ids.has(m.id)))]);try{GM_setValue(serviceStorageKey,{...saved,services,nativeTts:true});}catch{}}serviceMigrationSkipped=serviceNumber(saved.migrationSkipped,0,0,1000000);serviceRegistryIssue=serviceMigrationNotice();
+        }else{
+            services=migrateServiceRecords();serviceRegistryIssue=serviceMigrationNotice();
+            try{GM_setValue(serviceStorageKey,{version:2,services,nativeTts:true,migrationSkipped:serviceMigrationSkipped});}catch{serviceRegistryIssue=[serviceRegistryIssue,'Chưa lưu được cấu hình đã chuyển đổi; cấu hình cũ vẫn được giữ.'].filter(Boolean).join(' ');}
+        }
+    }catch(e){serviceRegistryIssue=e.message;}
+    function serviceRecords(){return serviceClone(services);}
+    function serviceModelLabel(service,model){return service.models?.length===1?service.name:model.name;}
+    function flattenServiceModel(service,model,kind=model.kind){
+        const label=serviceModelLabel(service,model);
+        const peers=services.flatMap(s=>s.models.filter(m=>m.id!==model.id&&(m.capabilities||[m.kind]).includes(kind)&&serviceModelLabel(s,m)===label).map(m=>({service:s,model:m})));
+        const qualified=label===service.name?label+' · '+(model.model||model.name):label+' · '+service.name;
+        const duplicate=peers.some(({service:s,model:m})=>(label===s.name?label+' · '+(m.model||m.name):label+' · '+s.name)===qualified);
+        return {...service,...model,...(kind!==model.kind?{template:'',responseType:'auto',responsePath:''}:{}),kind,id:serviceRouteId(model,kind),modelId:model.id,serviceId:service.id,serviceName:service.name,modelName:model.name,displayName:peers.length?qualified+(duplicate?' · '+model.id:''):label,name:service.name+' · '+model.name,apiKey:service.apiKeys?.[0]||'',revision:String(service.revision)+':'+String(model.revision),models:undefined};
+    }
+    function serviceProviders(kind){return services.flatMap(service=>service.models.filter(model=>!kind||(model.capabilities||[model.kind]).includes(kind)).map(model=>flattenServiceModel(service,model,kind||model.kind)));}
+    function serviceProviderFor(id){
+        if(!id)return undefined;
+        for(const service of services)for(const model of service.models){
+            if(model.id===id)return flattenServiceModel(service,model);
+            for(const kind of model.capabilities||[])if(kind!==model.kind&&serviceRouteId(model,kind)===id)return flattenServiceModel(service,model,kind);
+        }
+        return undefined;
+    }
+    function onServiceRegistryChange(listener){serviceListeners.add(listener);return ()=>serviceListeners.delete(listener);}
+    function saveServiceRecords(records){
+        const next=validateServiceRecords(records);
+        const routeVersions=records=>new Map(records.flatMap(s=>s.models.flatMap(m=>m.capabilities.map(k=>[serviceRouteId(m,k),String(s.revision)+':'+String(m.revision)]))));
+        const before=routeVersions(services),after=routeVersions(next),changed=new Set([...before.keys(),...after.keys()].filter(id=>before.get(id)!==after.get(id)));
+        GM_setValue(serviceStorageKey,{version:2,services:next,nativeTts:true,migrationSkipped:serviceMigrationSkipped});
+        services=next;serviceRegistryIssue=serviceMigrationNotice();
+        for(const listener of serviceListeners){try{listener({changed});}catch(e){console.warn('[Web Voice-over] Không cập nhật được giao diện dịch vụ:',e?.message||'Error');}}
+    }
+
+
+
     // Shared API transport. Credentials stay in userscript storage and are never logged.
-    const serviceAudioLimit=32*1024*1024,serviceTextLimit=2*1024*1024;
-    const serviceQueues=new Map(),serviceKeyCursor=new Map();
     function serviceKeys(p){return [...new Set((Array.isArray(p.apiKeys)?p.apiKeys:[p.apiKey]).filter(x=>typeof x==='string'&&x.trim()).map(x=>x.trim()))];}
     const serviceSensitiveKey=key=>/^(?:key|api[-_]?keys?|authorization|proxy-authorization|cookie|set-cookie|password|secret|token|signature|sig)$|(?:^|[-_])(?:api[-_]?key|token|secret|password|credential)$/i.test(key);
     function serviceRedact(value,p={}){
@@ -993,7 +993,29 @@
         return {url:serviceProxyUrl(p,endpoint),endpoint,method,headers,data,body,kind,responseType:p.responseType||'auto',responsePath:p.responsePath||''};
     }
     function serviceRequestPreview(p,kind,text,context={}){const request=serviceBuildRequest({...p,keyRequired:false},kind,text,serviceKeys(p)[0]||'',context);return serviceRedact({url:request.url,method:request.method,headers:request.headers,body:request.body,responseType:request.responseType,responsePath:request.responsePath},p);}
-    function serviceAbortError(){const e=Error('Aborted');e.name='AbortError';return e;}
+    function servicePath(object,path){
+        if(!path)return object;const normalized=String(path).replace(/^\$\.?/,'').replace(/\[(\d+)\]/g,'.$1');
+        if(!/^[A-Za-z0-9_$-]+(?:\.[A-Za-z0-9_$-]+)*$/.test(normalized))throw Error('Response path dùng dạng data.audio hoặc candidates[0].content.parts[0].inlineData.data');
+        let value=object;for(const part of normalized.split('.')){if(['__proto__','constructor','prototype'].includes(part))throw Error('Response path không hợp lệ');if(value==null||!Object.hasOwn(value,part))return undefined;value=value[part];}return value;
+    }
+    function serviceParseJson(r,p,limit=serviceTextLimit){const raw=serviceResponseText(r,limit);let json;try{json=JSON.parse(raw);}catch{throw Error('API trả về dữ liệu không phải JSON');}if(json?.error)throw Error(serviceRedact(String(json.error.message||JSON.stringify(json.error)),p).slice(0,700));return {json,raw};}
+    // Named HTTP requests share auth, timeouts, throttling and the normal HTTP transport.
+    async function requestServiceData(p,kind,context,signal){
+        if(!['subtitle','image','voices','models','status'].includes(kind))throw Error('Request không trả dữ liệu kiểu này');
+        const route={...p,id:['voices','models','status'].includes(kind)?(p.modelId||p.id)+'::'+kind:p.id,modelId:p.modelId||p.id};
+        return serviceWithSlot(route,context.videoUrl||context.imageUrl||context.jobId||'',signal,async key=>{
+            const request=serviceBuildRequest(p,kind,context.prompt||'',key,context),r=await serviceHttp(p,request,signal),raw=serviceResponseText(r);
+            if(['text','srt','vtt'].includes(request.responseType)||request.responseType==='auto'&&!request.responsePath&&!/^\s*[\[{]/.test(raw)&&!/json/i.test(serviceContentType(r)))return raw;
+            const {json}=serviceParseJson(r,p);
+            const result=request.responsePath?servicePath(json,request.responsePath):json;
+            if(result===undefined)throw Error('Không tìm thấy dữ liệu theo response path');
+            if(kind==='image'&&!request.responsePath){const text=json.choices?.[0]?.message?.content??json.text??json.translation;if(typeof text==='string')return text;}
+            return result;
+        });
+    }
+    function serviceInteractionParts(json){return (json.steps||[]).filter(s=>s.type==='model_output').flatMap(s=>s.content||[]);}
+
+    const serviceKeyCursor=new Map();
     // Health belongs to a model/configuration and its credentials, not to a cue.
     // Transient outages share a model circuit so rotating keys cannot multiply retries.
     const serviceHealth=new Map();let serviceHealthVersion=0;
@@ -1051,6 +1073,9 @@
         const entry=token.model;entry.failures++;
         if(entry.probe||entry.failures>=2||status===503&&Number.isFinite(error.retryAfterMs))serviceHealthOpen(entry,Math.max(Math.min(300000,30000*2**entry.attempt),Number.isFinite(error.retryAfterMs)?error.retryAfterMs:0));
     }
+
+    const serviceQueues=new Map();
+    function serviceAbortError(){const e=Error('Aborted');e.name='AbortError';return e;}
     function serviceWithSlot(p,text,signal,run){
         if(signal?.aborted)return Promise.reject(serviceAbortError());
         if(!serviceHealthStatus(p).available)return Promise.reject(serviceUnavailableError(p));
@@ -1079,6 +1104,8 @@
             Promise.resolve().then(()=>{if(job.signal?.aborted)throw serviceAbortError();return job.run(token.key,charge);}).then(value=>{serviceHealthFinish(token);job.resolve(value);},error=>{serviceHealthFinish(token,error);job.reject(error);}).finally(()=>{queue.active--;serviceDrain(queue);});
         }
     }
+
+    const serviceTextLimit=2*1024*1024;
     function serviceArrayBuffer(value){if(Object.prototype.toString.call(value)==='[object ArrayBuffer]')return value;if(ArrayBuffer.isView(value))return value.buffer.slice(value.byteOffset,value.byteOffset+value.byteLength);return null;}
     function serviceResponseText(r,limit=serviceTextLimit){let text;try{text=r.responseText;}catch{}if(typeof text==='string'&&text)return text;const bytes=serviceArrayBuffer(r.response);if(bytes)return new TextDecoder().decode(bytes.slice(0,limit));return typeof r.response==='string'?r.response:'';}
     function serviceContentType(r){return String(r.responseHeaders||'').match(/^content-type:\s*([^\r\n]+)/im)?.[1]?.trim()||'';}
@@ -1093,6 +1120,7 @@
             onerror:()=>finish(Error('Network error: kiểm tra endpoint, proxy và quyền kết nối của userscript')),ontimeout:expire,onabort:()=>finish(serviceAbortError())});}
         catch(e){finish(Error(serviceRedact(e.message||String(e),p)));}
     });}
+
     async function androidBridgeVoices(p,signal){
         const key=serviceKeys(p)[0]||'';if(!/^[a-f0-9]{64}$/.test(key))throw Error('Nhập token từ Android TTS Bridge');
         const request=serviceBuildRequest({...p,type:'android'},'voices','',key);
@@ -1100,26 +1128,7 @@
         const {json}=serviceParseJson(r,p);if(!Array.isArray(json.voices))throw Error('Bridge trả danh sách giọng không hợp lệ');
         return json.voices.filter(v=>v&&typeof v.id==='string'&&typeof v.lang==='string').slice(0,2000);
     }
-    function servicePath(object,path){
-        if(!path)return object;const normalized=String(path).replace(/^\$\.?/,'').replace(/\[(\d+)\]/g,'.$1');
-        if(!/^[A-Za-z0-9_$-]+(?:\.[A-Za-z0-9_$-]+)*$/.test(normalized))throw Error('Response path dùng dạng data.audio hoặc candidates[0].content.parts[0].inlineData.data');
-        let value=object;for(const part of normalized.split('.')){if(['__proto__','constructor','prototype'].includes(part))throw Error('Response path không hợp lệ');if(value==null||!Object.hasOwn(value,part))return undefined;value=value[part];}return value;
-    }
-    function serviceParseJson(r,p,limit=serviceTextLimit){const raw=serviceResponseText(r,limit);let json;try{json=JSON.parse(raw);}catch{throw Error('API trả về dữ liệu không phải JSON');}if(json?.error)throw Error(serviceRedact(String(json.error.message||JSON.stringify(json.error)),p).slice(0,700));return {json,raw};}
-    // Named HTTP requests share auth, timeouts, throttling and the normal HTTP transport.
-    async function requestServiceData(p,kind,context,signal){
-        if(!['subtitle','image','voices','models','status'].includes(kind))throw Error('Request không trả dữ liệu kiểu này');
-        const route={...p,id:['voices','models','status'].includes(kind)?(p.modelId||p.id)+'::'+kind:p.id,modelId:p.modelId||p.id};
-        return serviceWithSlot(route,context.videoUrl||context.imageUrl||context.jobId||'',signal,async key=>{
-            const request=serviceBuildRequest(p,kind,context.prompt||'',key,context),r=await serviceHttp(p,request,signal),raw=serviceResponseText(r);
-            if(['text','srt','vtt'].includes(request.responseType)||request.responseType==='auto'&&!request.responsePath&&!/^\s*[\[{]/.test(raw)&&!/json/i.test(serviceContentType(r)))return raw;
-            const {json}=serviceParseJson(r,p);
-            const result=request.responsePath?servicePath(json,request.responsePath):json;
-            if(result===undefined)throw Error('Không tìm thấy dữ liệu theo response path');
-            if(kind==='image'&&!request.responsePath){const text=json.choices?.[0]?.message?.content??json.text??json.translation;if(typeof text==='string')return text;}
-            return result;
-        });
-    }
+
     function serviceSubtitleCues(data,timeUnit='s'){
         let list=data;
         if(typeof list==='string'){
@@ -1143,7 +1152,7 @@
         if(!cues.length)throw Error('API không trả cue phụ đề hợp lệ');
         return cues.sort((a,b)=>a.start-b.start);
     }
-    function serviceInteractionParts(json){return (json.steps||[]).filter(s=>s.type==='model_output').flatMap(s=>s.content||[]);}
+
     async function requestServiceText(p,input,signal,options={}){return serviceWithSlot(p,input,signal,async(key,charge)=>{
         const started=performance.now(),request=serviceBuildRequest(p,'translation',input,key),r=await serviceHttp(p,request,signal);let text,raw=serviceResponseText(r),usage;
         const mode=request.responseType==='auto'?(p.type==='stv'||p.type==='http'&&!/^\s*[{\[]/.test(raw)&&!/json/i.test(serviceContentType(r))?'text':'json'):request.responseType;
@@ -1162,6 +1171,8 @@
         return {text:safeText,raw:options.details===false?'':serviceRedact(raw,p),diagnostics};
     });}
     function requestServiceTextCallback(p,input,callback,options={}){const ctrl=new AbortController(),details=typeof debugCaptureEnabled==='function'&&debugCaptureEnabled();requestServiceText(p,input,ctrl.signal,{...options,details}).then(r=>{if(!ctrl.signal.aborted)callback(null,r.text,r.raw,r.diagnostics);},e=>{if(!ctrl.signal.aborted)callback(serviceRedact(e.message,p),null,'',{provider:p.id,contextSent:false,...e.diagnostics,status:e.status??e.diagnostics?.status,code:e.code,retryAt:e.retryAt,retryAfterMs:e.retryAfterMs});});return {abort(){ctrl.abort();}};}
+
+    const serviceAudioLimit=32*1024*1024;
     function serviceBase64(value){
         if(typeof value!=='string'||!value.trim())throw Error('Response path không chứa Base64 audio');
         let mime='',encoded=value.trim();const data=encoded.match(/^data:([^;,]+);base64,([\s\S]*)$/i);if(data){mime=data[1];encoded=data[2];}
@@ -1188,6 +1199,7 @@
         if(mime.toLowerCase().startsWith('audio/'))return new Blob([bytes],{type:mime.split(';')[0]});
         throw Error('Không nhận diện được audio; chọn Base64, URL hoặc PCM đúng với API');
     }
+
     async function requestServiceAudio(p,text,signal){return serviceWithSlot(p,text,signal,async(key)=>{
         const request=serviceBuildRequest(p,'tts',text,key),r=await serviceHttp(p,request,signal,true);let mode=request.responseType,parsed;
         if(mode==='auto'){
