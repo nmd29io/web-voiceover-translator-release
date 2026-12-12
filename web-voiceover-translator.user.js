@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web Voice-over Translator (Preview)
 // @namespace    https://github.com/nmd29io/web-voiceover-translator
-// @version      0.1.33
+// @version      0.1.34
 // @author       nmd29io
 // @description  Subtitle translation and synchronized voice-over for web videos.
 // @homepageURL  https://github.com/nmd29io/web-voiceover-translator-release
@@ -36,7 +36,7 @@
 
 (function () {
     'use strict';
-    const VERSION = '0.1.33';
+    const VERSION = '0.1.34';
 
     // With @grant, the script runs in an isolated sandbox.
     // Use unsafeWindow to access page data and hook fetch/XHR.
@@ -2212,10 +2212,21 @@
 
         const selectNames={sourceLanguage:'Ngôn ngữ nguồn',targetLanguage:'Dịch sang',videoRate:'Tốc độ mặc định',contextPrev:'Câu trước',contextNext:'Câu sau',tracks:'Phụ đề',engine:'Provider chính',ttsFallbackProvider:'Provider dự phòng',edgeVoice:'Giọng Edge (tự động)',voices:'Giọng Web Speech (tự động)',primaryProvider:'Provider chính',fallbackProvider:'Provider dự phòng',subFont:'Font',subWeight:'Kiểu chữ',subMode:'Ngôn ngữ phụ đề',contextStyle:'Phong cách dịch'};
         for(const [id,name] of Object.entries(selectNames)){const el=$(id);if(!el||!el.closest('.wvPage'))continue;const container=make('div'),lab=el.closest('label');if(lab&&lab.contains(el)&&lab.querySelectorAll('input,select,textarea').length===1){lab.replaceChildren(el,container);lab.classList.add('wvSelectLabel');}else el.after(container);const l=row(container,name,null,()=>showChoice(el,name));l.b.classList.add('wvChoiceLink');if(id==='tracks')l.b.classList.add('wvTrackChoice');el.classList.add('wvChoiceSource');links.push({el,container,...l});}
+        function ttsMenuVoiceLabel(){
+            const p=ttsPrimary();
+            if(!p)return 'Chưa chọn provider TTS';
+            const name=p.name||$('engine').selectedOptions[0]?.textContent||'';
+            if(p.voice)return p.voice==='default'?name+' · Mặc định hệ thống':name+' · '+p.voice;
+            if(p.type==='edge'||p.type==='speech'){
+                const selected=$(p.type==='edge'?'edgeVoice':'voices').selectedOptions[0]?.textContent;
+                return selected?name+' · '+selected:name;
+            }
+            return name;
+        }
         function status(id){switch(id){
             case 'source':return $('tracks').selectedOptions[0]?.textContent||'Chưa có';
             case 'translate':return $('translate').checked?languageName(targetLanguage()):'Tắt';
-            case 'engine':return currentTts()?.voice||((edgeEnabled()?$('edgeVoice'):$('voices')).selectedOptions[0]?.textContent)||$('engine').selectedOptions[0]?.textContent||'';
+            case 'engine':return ttsMenuVoiceLabel();
             case 'font':return $('subVisible').checked?'Bật':'Tắt';
             case 'sync':return 'Tự động';
             case 'merge':return $('mergeCue').checked?'Bật':'Tắt';
