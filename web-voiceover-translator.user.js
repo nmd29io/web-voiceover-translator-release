@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web Voice-over Translator (Preview)
 // @namespace    https://github.com/nmd29io/web-voiceover-translator
-// @version      0.1.30
+// @version      0.1.31
 // @author       nmd29io
 // @description  Subtitle translation and synchronized voice-over for web videos.
 // @homepageURL  https://github.com/nmd29io/web-voiceover-translator-release
@@ -36,7 +36,7 @@
 
 (function () {
     'use strict';
-    const VERSION = '0.1.30';
+    const VERSION = '0.1.31';
 
     // With @grant, the script runs in an isolated sandbox.
     // Use unsafeWindow to access page data and hook fetch/XHR.
@@ -1888,10 +1888,10 @@
         if($('wvServiceManager'))return;
         const make=(tag,text='',cls='')=>{const el=document.createElement(tag);if(text)el.textContent=text;if(cls)el.className=cls;return el;};
         const wrap=make('div','','group wvServiceManager');wrap.id='wvServiceManager';
-        const heading=make('b','Dịch vụ và model'),intro=make('small','Mỗi dịch vụ dùng chung kết nối và API key cho nhiều model dịch thuật hoặc TTS.'),list=make('div','','wvServiceList'),add=make('button','+ Thêm dịch vụ'),serviceForm=make('div','','wvServiceForm'),modelForm=make('div','','wvServiceForm'),statusLine=make('small','','wvServiceStatus');
+        const intro=make('small','Mỗi dịch vụ dùng chung kết nối và API key cho nhiều model dịch thuật hoặc TTS.'),list=make('div','','wvServiceList'),add=make('button','+ Thêm dịch vụ'),serviceForm=make('div','','wvServiceForm'),modelForm=make('div','','wvServiceForm'),statusLine=make('small','','wvServiceStatus');
         statusLine.id='serviceManagerStatus';statusLine.setAttribute('role','status');serviceForm.hidden=modelForm.hidden=true;
-        wrap.append(heading,intro,list,add,serviceForm,modelForm,statusLine);$('fallbackProvider').closest('label').after(wrap);
-        const style=make('style');style.textContent='.wvServiceManager{min-width:0}.wvServiceManager>small{display:block;margin:5px 0}.wvServiceCard{padding:8px 0;border-bottom:1px solid #444}.wvServiceTitle,.wvModelRow,.wvServiceActions{display:flex;align-items:center;gap:5px;flex-wrap:wrap}.wvServiceTitle>span,.wvModelRow>span{flex:1;min-width:90px;overflow-wrap:anywhere}.wvServiceTitle>span{font-weight:600}.wvModelRow{margin:4px 0 4px 8px}.wvModelRow small{display:block;color:#b8b8b8;font-size:11px}.wvServiceManager button{margin:2px 0!important;flex:none}.wvServiceForm{border-top:1px solid #555;margin-top:8px;padding-top:8px}.wvServiceForm label{display:flex!important;flex-direction:column;align-items:stretch!important;gap:4px;margin:7px 0!important}.wvServiceForm input:not([type=checkbox]),.wvServiceForm select,.wvServiceForm textarea{width:100%!important;max-width:none!important;box-sizing:border-box;min-height:30px}.wvServiceForm textarea{min-height:65px;resize:vertical;max-height:220px}.wvServiceForm .wvServiceCheck{flex-direction:row!important;align-items:center!important}.wvServiceForm .wvServiceCheck input{width:auto}.wvServiceForm details{border:1px solid #444;border-radius:5px;padding:6px;margin:8px 0}.wvServiceForm summary{cursor:pointer;font-weight:600}.wvServiceStatus{white-space:pre-wrap;overflow-wrap:anywhere}.wvServiceDiagnostics{white-space:pre-wrap;overflow-wrap:anywhere;font:11px/1.4 monospace;max-height:190px;overflow:auto}.wvServiceLimits{display:grid;grid-template-columns:1fr 1fr;gap:0 8px}';root.append(style);
+        wrap.append(intro,list,add,serviceForm,modelForm,statusLine);$('fallbackProvider').closest('label').after(wrap);
+        const style=make('style');style.textContent='.wvServiceManager{min-width:0}.wvServiceManager [hidden]{display:none!important}.wvServiceMenu{display:flex;align-items:center;gap:4px;flex-wrap:wrap}.wvServiceMenuActions{display:flex;gap:4px;flex-wrap:wrap}.wvServiceMenuToggle{min-width:34px;font-weight:bold;letter-spacing:1px}.wvServiceCard:last-child{border-bottom:0}.wvServiceManager>small{display:block;margin:5px 0}.wvServiceCard{padding:8px 0;border-bottom:1px solid #444}.wvServiceTitle,.wvModelRow,.wvServiceActions{display:flex;align-items:center;gap:5px;flex-wrap:wrap}.wvServiceTitle>span,.wvModelRow>span{flex:1;min-width:90px;overflow-wrap:anywhere}.wvServiceTitle>span{font-weight:600}.wvModelRow{margin:4px 0 4px 8px}.wvModelRow small{display:block;color:#b8b8b8;font-size:11px}.wvServiceManager button{margin:2px 0!important;flex:none}.wvServiceForm{margin-top:0;padding-top:2px}.wvServiceForm label{display:flex!important;flex-direction:column;align-items:stretch!important;gap:4px;margin:7px 0!important}.wvServiceForm input:not([type=checkbox]),.wvServiceForm select,.wvServiceForm textarea{width:100%!important;max-width:none!important;box-sizing:border-box;min-height:30px}.wvServiceForm textarea{min-height:65px;resize:vertical;max-height:220px}.wvServiceForm .wvServiceCheck{flex-direction:row!important;align-items:center!important}.wvServiceForm .wvServiceCheck input{width:auto}.wvServiceForm details{border:1px solid #444;border-radius:5px;padding:6px;margin:8px 0}.wvServiceForm summary{cursor:pointer;font-weight:600}.wvServiceStatus{white-space:pre-wrap;overflow-wrap:anywhere}.wvServiceDiagnostics{white-space:pre-wrap;overflow-wrap:anywhere;font:11px/1.4 monospace;max-height:190px;overflow:auto}.wvServiceLimits{display:grid;grid-template-columns:1fr 1fr;gap:0 8px}';root.append(style);
         const serviceFields={},modelFields={};
         function field(parent,fields,key,title,type='text',options=[]){
             const label=make('label'),caption=make('span',title),input=make(type==='textarea'?'textarea':type==='select'?'select':'input');
@@ -1920,7 +1920,7 @@
         field(modelForm,modelFields,'kind','Dùng cho','select',[['translation','Dịch thuật'],['tts','TTS']]);
         field(modelForm,modelFields,'model','Model ID').placeholder='ID chính xác do dịch vụ cung cấp';
         const voiceField=field(modelForm,modelFields,'voice','Voice ID');
-        const nativeVoice=field(modelForm,modelFields,'nativeVoice','Giọng khả dụng','select');nativeVoice.onchange=()=>{voiceField.value=nativeVoice.value;};
+        const nativeVoice=field(modelForm,modelFields,'nativeVoice','Giọng đọc','select');nativeVoice.onchange=()=>{voiceField.value=nativeVoice.value;};
         const formatField=field(modelForm,modelFields,'format','Audio format','select',[['auto','Tự động'],['mp3','MP3'],['wav','WAV'],['opus','Opus'],['pcm','PCM'],['aac','AAC'],['flac','FLAC']]);
         const promptsDetails=details(modelForm,'Prompt riêng của model');
         field(promptsDetails,modelFields,'promptSingle','Prompt dịch một câu','textarea');
@@ -1949,7 +1949,8 @@
         const assign=(fields,key,v)=>{if(fields[key].type==='checkbox')fields[key].checked=!!v;else fields[key].value=v??'';};
         function stopTests(){if(testController&&typeof stopSystemVoicePreview==='function')stopSystemVoicePreview();testController?.abort();testController=null;if(testAudio){testAudio.onended=testAudio.onerror=null;testAudio.pause();testAudio.removeAttribute('src');testAudio.load();testAudio=null;}if(testUrl){URL.revokeObjectURL(testUrl);testUrl=null;}testButton.disabled=false;}
         wrap.stopTests=stopTests;
-        function closeForms(){stopTests();activeFormActions=null;list.hidden=add.hidden=intro.hidden=false;serviceForm.hidden=modelForm.hidden=true;serviceEdit=modelService=modelEdit='';serviceFields.apiKeys.value='';serviceFields.headers.value='';diagnostics.textContent='';diagnostics.hidden=true;notifyForms();}
+        function closeForms(){stopTests();for(const menu of list.querySelectorAll('.wvServiceMenu'))menu.closeMenu?.();activeFormActions=null;list.hidden=add.hidden=intro.hidden=false;serviceForm.hidden=modelForm.hidden=true;serviceEdit=modelService=modelEdit='';serviceFields.apiKeys.value='';serviceFields.headers.value='';diagnostics.textContent='';diagnostics.hidden=true;notifyForms();}
+        wrap.closeActiveForm=()=>{if(!activeFormActions)return false;closeForms();statusLine.textContent='';return true;};
         function syncServiceFields(){const native=['edge','speech'].includes(serviceFields.type.value);for(const k of ['endpoint','apiKeys','revealKeys','keyRequired'])serviceFields[k].closest('label').hidden=native;serviceAdvanced.hidden=native;}
         serviceFields.type.onchange=syncServiceFields;
         function openService(service){
@@ -1963,7 +1964,7 @@
             return normalizeServiceRecord({...(old||{}),id:serviceEdit||serviceId('service'),name:value(serviceFields,'serviceName'),type:value(serviceFields,'type'),endpoint:value(serviceFields,'endpoint'),apiKeys:value(serviceFields,'apiKeys').split(/\r?\n/),keyRequired:value(serviceFields,'keyRequired'),proxy:value(serviceFields,'proxy'),headers:value(serviceFields,'headers'),method:value(serviceFields,'method'),revision:nextServiceRevision()});
         }
         function syncModelFields(resetResponse=false){
-            const service=serviceRecords().find(x=>x.id===modelService),native=['edge','speech'].includes(service?.type),old=modelFields.responseType.value;if(native)modelFields.kind.value='tts';modelFields.kind.disabled=native;const tts=value(modelFields,'kind')==='tts';
+            const service=serviceRecords().find(x=>x.id===modelService),native=['edge','speech'].includes(service?.type),old=modelFields.responseType.value;if(native)modelFields.kind.value='tts';modelFields.kind.disabled=native;modelFields.kind.closest('label').hidden=native;const tts=value(modelFields,'kind')==='tts';
             modelFields.model.closest('label').hidden=native;promptsDetails.hidden=compatibility.hidden=native;previewButton.hidden=native;limitsDetails.hidden=native;voiceField.placeholder=native?'Trống: tự động; default: mặc định (Web Speech)':'Voice ID';
             nativeVoice.closest('label').hidden=!native;if(native){const available=service.type==='edge'?Object.values(edgeVoiceCatalog).flat().map(v=>[v,v]):[['default','Mặc định hệ thống'],...Array.from(synth?.getVoices?.()||[]).map(v=>[v.voiceURI,v.name+' · '+v.lang])];nativeVoice.replaceChildren(new Option('Tự động theo ngôn ngữ',''),...available.map(([v,n])=>new Option(n,v)));if(voiceField.value&&![...nativeVoice.options].some(o=>o.value===voiceField.value))nativeVoice.add(new Option(voiceField.value+' (đã lưu)',voiceField.value));nativeVoice.value=voiceField.value;}
             voiceField.closest('label').hidden=!tts||native;formatField.closest('label').hidden=!tts||native;
@@ -1973,7 +1974,7 @@
             const options=tts?[['auto','Tự động theo giao thức'],['binary','Binary audio'],['base64','JSON → Base64 audio'],['url','JSON → Audio URL'],['pcm','Raw PCM']]:[['auto','Tự động theo giao thức'],['json','JSON → text'],['text','Raw text']];
             modelFields.responseType.replaceChildren(...options.map(([v,n])=>new Option(n,v)));
             modelFields.responseType.value=!resetResponse&&options.some(([v])=>v===old)?old:'auto';
-            testButton.textContent=tts?'Test API / nghe thử':'Test API';
+            testDetails.firstElementChild.textContent=native?'Nghe thử':tts?'Kiểm tra API / nghe thử':'Kiểm tra API';testButton.textContent=native?'Nghe thử':tts?'Test API / nghe thử':'Test API';
         }
         function openModel(service,model){
             closeForms();modelService=service.id;modelEdit=model?.id||'';modelTitle.textContent=service.name+' · '+(model?'Sửa model':'Thêm model');
@@ -1990,15 +1991,22 @@
             const model=normalizeServiceModel({id:modelEdit||serviceId(value(modelFields,'kind')==='tts'?'tts':'custom'),name:value(modelFields,'modelName'),kind:value(modelFields,'kind'),model:value(modelFields,'model'),voice:value(modelFields,'voice'),format:value(modelFields,'format'),template:value(modelFields,'template'),responseType:value(modelFields,'responseType'),responsePath:value(modelFields,'responsePath'),audioMime:value(modelFields,'audioMime'),sampleRate:value(modelFields,'sampleRate'),channels:value(modelFields,'channels'),supportsReasoning:value(modelFields,'supportsReasoning'),reasoning:value(modelFields,'reasoning'),prompts:{single:value(modelFields,'promptSingle'),batch:value(modelFields,'promptBatch'),tts:value(modelFields,'promptTts')},limits:{rpm:value(modelFields,'rpm'),tpm:value(modelFields,'tpm'),concurrency:value(modelFields,'concurrency'),timeoutMs:Number(value(modelFields,'timeout'))*1000},revision:nextServiceRevision()},service.type);
             if(!value(modelFields,'modelName').trim())throw Error('Nhập tên hiển thị model');
             if(['openai','gemini'].includes(service.type)&&!model.model)throw Error('Nhập Model ID');
-            if(model.kind==='tts'&&service.type!=='http'&&!model.voice)throw Error('Nhập Voice ID');
+            if(model.kind==='tts'&&!['http','edge','speech'].includes(service.type)&&!model.voice)throw Error('Nhập Voice ID');
             return {service,model,provider:flattenServiceModel(service,model)};
         }
         function applyChanges(){refreshTranslationServiceOptions();invalidateTranslation();stop();reposition();if(typeof loadVoices==='function')loadVoices();wake();}
+        function actionMenu(label,edit,remove){
+            const menu=make('div','','wvServiceMenu'),toggle=make('button','⋯','wvServiceMenuToggle'),actions=make('div','','wvServiceMenuActions');
+            toggle.type='button';toggle.setAttribute('aria-label','Thao tác '+label);toggle.setAttribute('aria-expanded','false');actions.hidden=true;
+            const collapse=()=>{actions.hidden=true;toggle.setAttribute('aria-expanded','false');};
+            menu.closeMenu=collapse;toggle.onclick=()=>{const opening=actions.hidden;for(const other of list.querySelectorAll('.wvServiceMenu'))other.closeMenu?.();if(opening){actions.hidden=false;toggle.setAttribute('aria-expanded','true');}};
+            actions.append(edit,remove);menu.append(toggle,actions);return menu;
+        }
         function render(){
             list.replaceChildren();for(const service of serviceRecords()){
-                const card=make('div','','wvServiceCard'),title=make('div','','wvServiceTitle'),name=make('span',service.name),edit=make('button','Sửa'),del=make('button','Xóa');title.append(name,edit,del);card.append(title);
+                const card=make('div','','wvServiceCard'),title=make('div','','wvServiceTitle'),name=make('span',service.name),edit=make('button','Sửa'),del=make('button','Xóa');title.append(name,actionMenu(service.name,edit,del));card.append(title);
                 edit.onclick=()=>openService(service);del.onclick=()=>{if(!confirm('Xóa dịch vụ '+service.name+' và '+service.models.length+' model?'))return;try{closeForms();saveServiceRecords(serviceRecords().filter(x=>x.id!==service.id));statusLine.textContent='Đã xóa dịch vụ';}catch(e){statusLine.textContent=e.message;}};
-                for(const model of service.models){const row=make('div','','wvModelRow'),label=make('span',model.name);label.append(make('small',(model.kind==='tts'?'TTS':'Dịch thuật')+(model.model?' · '+model.model:'')));const editModel=make('button','Sửa'),deleteModel=make('button','Xóa');editModel.onclick=()=>openModel(service,model);deleteModel.onclick=()=>{if(!confirm('Xóa model '+model.name+'?'))return;try{closeForms();saveServiceRecords(serviceRecords().map(x=>x.id===service.id?{...x,models:x.models.filter(m=>m.id!==model.id),revision:nextServiceRevision()}:x));statusLine.textContent='Đã xóa model';}catch(e){statusLine.textContent=e.message;}};row.append(label,editModel,deleteModel);card.append(row);}
+                for(const model of service.models){const row=make('div','','wvModelRow'),label=make('span',model.name);label.append(make('small',(model.kind==='tts'?'TTS':'Dịch thuật')+(model.model?' · '+model.model:'')));const editModel=make('button','Sửa'),deleteModel=make('button','Xóa');editModel.onclick=()=>openModel(service,model);deleteModel.onclick=()=>{if(!confirm('Xóa model '+model.name+'?'))return;try{closeForms();saveServiceRecords(serviceRecords().map(x=>x.id===service.id?{...x,models:x.models.filter(m=>m.id!==model.id),revision:nextServiceRevision()}:x));statusLine.textContent='Đã xóa model';}catch(e){statusLine.textContent=e.message;}};row.append(label,actionMenu(model.name,editModel,deleteModel));card.append(row);}
                 const addModel=make('button','+ Thêm model');addModel.onclick=()=>openModel(service);card.append(addModel);list.append(card);
             }
             if(!services.length)list.append(make('small','Chưa có dịch vụ. Thêm dịch vụ để cấu hình dịch thuật hoặc TTS.'));
@@ -2182,9 +2190,9 @@
             }
             if(!choiceList.childElementCount)choiceList.append(make('small','wvEmpty','Không có lựa chọn phù hợp'));
         }
-        function show(id,remember=true){if(remember)rememberScroll();if(page==='buffer-preview'&&id!=='buffer-preview')stopBufferPreview();if(id==='buffer-preview'&&page!=='buffer-preview')cacheUI.openPreview();if(page==='services'&&id!=='services')$('wvServiceManager')?.stopTests?.();page=id;choice=null;choiceSignature='';home.hidden=id!=='home';choices.hidden=true;back.hidden=id==='home';for(const [key,p] of Object.entries(contents))p.hidden=key!==id;title.textContent=id==='home'?'Web Voice-over':pageNames.get(id)||'Cài đặt';scroll.scrollTop=scrollPositions.get(id)||0;syncFormActions();if(id==='buffer'||id==='debug')renderMetrics();if(id==='debug-inspector')renderInspector();refresh();notifyView();}
+        function show(id,remember=true){if(remember)rememberScroll();if(page==='buffer-preview'&&id!=='buffer-preview')stopBufferPreview();if(id==='buffer-preview'&&page!=='buffer-preview')cacheUI.openPreview();if(page==='services'&&id!=='services'){const manager=$('wvServiceManager');if(!manager?.closeActiveForm?.())manager?.stopTests?.();}page=id;choice=null;choiceSignature='';home.hidden=id!=='home';choices.hidden=true;back.hidden=id==='home';for(const [key,p] of Object.entries(contents))p.hidden=key!==id;title.textContent=id==='home'?'Web Voice-over':pageNames.get(id)||'Cài đặt';scroll.scrollTop=scrollPositions.get(id)||0;syncFormActions();if(id==='buffer'||id==='debug')renderMetrics();if(id==='debug-inspector')renderInspector();refresh();notifyView();}
         function showChoice(el,name){rememberScroll();choice={el,name};choiceSearch.value='';choiceSignature='';home.hidden=true;for(const p of Object.values(contents))p.hidden=true;choices.hidden=false;back.hidden=false;title.textContent=name;drawChoices();scroll.scrollTop=0;syncFormActions();place();notifyView();}
-        function close(){if(!isOpen)return;stopBufferPreview();rememberScroll();$('wvServiceManager')?.stopTests?.();const hadFocus=panel.contains(root.activeElement);isOpen=false;panel.hidden=true;launch.setAttribute('aria-expanded','false');choice=null;syncFormActions();if(hadFocus)launch.focus({preventScroll:true});notifyView();}
+        function close(){if(!isOpen)return;stopBufferPreview();rememberScroll();const manager=$('wvServiceManager');if(!manager?.closeActiveForm?.())manager?.stopTests?.();const hadFocus=panel.contains(root.activeElement);isOpen=false;panel.hidden=true;launch.setAttribute('aria-expanded','false');choice=null;syncFormActions();if(hadFocus)launch.focus({preventScroll:true});notifyView();}
         function open(id='home'){isOpen=true;panel.hidden=false;launch.setAttribute('aria-expanded','true');show(id,false);}
         function refresh(){
             if(document.hidden)return;launch.dataset.active=String(enabled);tts.b.setAttribute('aria-checked',String(enabled));if(!isOpen)return;cc.b.setAttribute('aria-checked',String($('subVisible').checked));sourceCount.textContent=segments.length?segments.length.toLocaleString('vi-VN')+' cue · '+(verified?'Đã xác minh':'Chưa xác minh'):(busy?'Đang quét phụ đề…':'Chưa có phụ đề');for(const [id,r] of rows){if(id==='buffer')continue;const value=status(id);if(r.value.textContent!==value)r.value.textContent=value;}
@@ -2192,13 +2200,15 @@
             if(!choice&&['home','buffer','buffer-preview'].includes(page))cacheUI.refresh(page);
             if(page==='buffer'){$('providerHealth').textContent=translationProviderStatus();}if(choice)drawChoices();syncFormActions();place();
         }
-        launch.onclick=()=>{if(isOpen)close();else open();};back.onclick=()=>show(choice?page:parentPages.get(page)||'home');closeButton.onclick=close;
+        function navigateBack(){if(choice){show(page);return;}if(page==='services'&&$('wvServiceManager')?.closeActiveForm?.())return;if(page!=='home')show(parentPages.get(page)||'home');else close();}
+        launch.onclick=()=>{if(isOpen)close();else open();};back.onclick=navigateBack;closeButton.onclick=close;
         document.addEventListener('pointerdown',e=>{if(isOpen&&!e.composedPath().includes(root.host))close();},true);
-        document.addEventListener('keydown',e=>{if(e.key==='Escape'&&isOpen){if(choice)show(page);else if(page!=='home')show(parentPages.get(page)||'home');else close();e.stopPropagation();}},true);
+        document.addEventListener('keydown',e=>{if(e.key==='Escape'&&isOpen){navigateBack();e.stopPropagation();}},true);
         // Keep native vertical scrolling and text editing; only stop gestures reaching the player.
         for(const name of ['pointerdown','pointerup','touchstart','touchmove','touchend','wheel'])panel.addEventListener(name,e=>e.stopPropagation(),{passive:true});
         panel.addEventListener('input',refresh);panel.addEventListener('change',refresh);panel.addEventListener('toggle',refresh,true);
-        root.addEventListener('wv-service-form',e=>{if(e.detail?.resetScroll)scroll.scrollTop=0;syncFormActions();place();});
+        let serviceListScroll=0,serviceFormOpen=false;
+        root.addEventListener('wv-service-form',e=>{const editing=!!$('wvServiceManager')?.getFormControls?.().actions;if(editing&&!serviceFormOpen){serviceListScroll=scroll.scrollTop;scroll.scrollTop=0;}else if(!editing&&serviceFormOpen){scroll.scrollTop=serviceListScroll;}else if(editing&&e.detail?.resetScroll)scroll.scrollTop=0;serviceFormOpen=editing;syncFormActions();place();});
         refresh();
         return {open,close,refresh,busy:()=>isOpen,currentPage:()=>choice?'choice:'+page:page};
     }
