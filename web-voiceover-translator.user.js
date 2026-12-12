@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web Voice-over Translator (Preview)
 // @namespace    https://github.com/nmd29io/web-voiceover-translator
-// @version      0.1.43
+// @version      0.1.44
 // @author       nmd29io
 // @description  Subtitle translation and synchronized voice-over for web videos.
 // @homepageURL  https://github.com/nmd29io/web-voiceover-translator-release
@@ -36,7 +36,7 @@
 
 (function () {
     'use strict';
-    const VERSION = '0.1.43';
+    const VERSION = '0.1.44';
 
     // With @grant, the script runs in an isolated sandbox.
     // Use unsafeWindow to access page data and hook fetch/XHR.
@@ -1348,6 +1348,10 @@
         };run(0);
     }
 
+    // One text policy for speech, cached audio and captions. No network or cache writes.
+    function getTranslatedText(c){return c&&translationNeeded()?translations.get(translationKey(c)):null;}
+    function getSpeechText(c){return c?(translationNeeded()?translations.get(translationKey(c)):c.text):null;}
+
     function cueStart(t){const i=sentences.findIndex(c=>c.end>t);return i<0?sentences.length:i;}
     function prefetch(t){
         if(!translationNeeded()){bufferCues=readyCount=missingCount=0;return;}
@@ -1599,7 +1603,7 @@
         return {start,end,deadline};
     }
     function syncCachedDuration(c){
-        const text=translationNeeded()?translations.get(translationKey(c)):c.text;
+        const text=getSpeechText(c);
         const cached=typeof cachedAudioForCue==='function'?cachedAudioForCue(c,text)?.audio:text&&audioCache.get(audioKey(c,text));
         return cached&&Number.isFinite(cached.duration)&&cached.duration>0?cached.duration:null;
     }
@@ -1774,7 +1778,7 @@
     function audioPrefetch(t){if(!edgeEnabled()){if(typeof uiPageVisible!=='function'||uiPageVisible('buffer'))$('audioStats').textContent='Audio buffer đang tắt';return;}
         const relevant=cursor<sentences.length&&syncCueWindow(sentences[cursor]).deadline>t?cursor:cueStart(t-syncOffsetSeconds()),start=Math.min(cueStart(t-syncOffsetSeconds()),relevant),limit=sharedEnd(start);
         let first=null;
-        for(let i=start;i<limit;i++){const c=sentences[i];if(syncCueWindow(c,i).deadline<=t)continue;const text=translationNeeded()?translations.get(translationKey(c)):c.text;const a=cachedAudioForCue(c,text)?.audio;if(!a){if(first===null)first=i-start;if(text)requestAudio(c,text);}}
+        for(let i=start;i<limit;i++){const c=sentences[i];if(syncCueWindow(c,i).deadline<=t)continue;const text=getSpeechText(c);const a=cachedAudioForCue(c,text)?.audio;if(!a){if(first===null)first=i-start;if(text)requestAudio(c,text);}}
         const continuous=first??(limit-start);
         if(typeof uiPageVisible!=='function'||uiPageVisible('buffer')){
             const p=currentTts(),health=p&&typeof serviceProviderStatus==='function'?serviceProviderStatus(p):Date.now()<edgeCooldownUntil?'Edge nghỉ '+Math.ceil((edgeCooldownUntil-Date.now())/1000)+'s':'';
@@ -2197,7 +2201,7 @@
             if(i>=0&&t>=segments[i].end)i=-1;
             const text=i<0||(!$('showMusic').checked&&isMusicCue(segments[i].text))?'':segments[i].text;
             let sl=0,sr=sentences.length-1,si=-1;while(sl<=sr){const m=(sl+sr)>>1;if(sentences[m].start<=t){si=m;sl=m+1;}else sr=m-1;}
-            const sc=si>=0&&t<sentences[si].end?sentences[si]:null,vi=translationNeeded()&&sc?translations.get(translationKey(sc)):null;
+            const sc=si>=0&&t<sentences[si].end?sentences[si]:null,vi=getTranslatedText(sc);
             if(overlay){const mode=$('subMode').value,caption=mode==='zh'?text:mode==='both'?[text,vi].filter(Boolean).join('\n'):vi||text;if(overlay.textContent!==caption)overlay.textContent=caption;const display=$('subVisible').checked&&caption?'':'none';if(overlay.style.display!==display)overlay.style.display=display;}
         }
         if(!video.seeking&&now>=nextTranslation){nextTranslation=now+500;prefetch(t);}
@@ -2220,12 +2224,8 @@
         if(video.paused||buffering||video.ended)return;
         while(cursor<sentences.length&&syncCueWindow(sentences[cursor],cursor).deadline<=t){cursor++;skippedLate++;syncClearRecovery();}
         const c=sentences[cursor];if(!c||syncCueWindow(c,cursor).start>t+.04)return;
-        let speechText=c.text;
-        if(translationNeeded()){
-            const translated=translations.get(translationKey(c));
-            if(!translated){translate(c,bufferConfig.batchMax);if(syncAwaitCue(c,'bản dịch',t))return;cursor++;skippedLate++;syncClearRecovery();wake();return;}
-            speechText=translated;
-        }
+        const speechText=getSpeechText(c);
+        if(translationNeeded()&&!speechText){translate(c,bufferConfig.batchMax);if(syncAwaitCue(c,'bản dịch',t))return;cursor++;skippedLate++;syncClearRecovery();wake();return;}
         const primary=ttsPrimary(),backup=ttsFallback();let provider=ttsCueFallbacks.has(c)?backup:primary;
         const readyAudio=ttsIsAudio(provider)&&cachedAudioForCue(c,speechText);if(readyAudio){playCached(c,readyAudio.audio,t);return;}
         while(provider&&ttsIsAudio(provider)){
@@ -2623,7 +2623,7 @@
     let bufferPreviewStopper=null;
     function stopBufferPreview(){bufferPreviewStopper?.();}
     function cacheCueState(c){
-        const useTranslation=translationNeeded(),translated=useTranslation?translations.get(translationKey(c)):null,text=useTranslation?translated:c.text;
+        const useTranslation=translationNeeded(),text=getSpeechText(c),translated=useTranslation?text:null;
         const cached=text?cachedAudioForCue(c,text):null;
         return {translated,text,ready:!useTranslation||!!translated,audio:cached?.audio||null,key:cached?.key||null};
     }
