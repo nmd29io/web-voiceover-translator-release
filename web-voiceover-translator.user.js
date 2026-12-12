@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web Voice-over Translator (Preview)
 // @namespace    https://github.com/nmd29io/web-voiceover-translator
-// @version      0.1.52
+// @version      0.1.53
 // @author       nmd29io
 // @description  Subtitle translation and synchronized voice-over for web videos.
 // @homepageURL  https://github.com/nmd29io/web-voiceover-translator-release
@@ -36,7 +36,7 @@
 
 (function () {
     'use strict';
-    const VERSION = '0.1.52';
+    const VERSION = '0.1.53';
 
     // With @grant, the script runs in an isolated sandbox.
     // Use unsafeWindow to access page data and hook fetch/XHR.
@@ -1855,6 +1855,7 @@
     let analysisSequence=0, subtitleLoadToken=0, selectedTrackId='', loadedTrackRevision='';
     function reset() {
         cancelSubtitleApi();
+        if(typeof cancelAsr==='function')cancelAsr(true);
         restoreNativeCaptions();
         verified=null; mediaInfo=null; selectedTrackId=''; loadedTrackRevision=''; subtitleLoadToken=0; analysisSequence++;
         if($){$('contextMeta').textContent='';$('verified').textContent='Chưa xác minh — TTS khóa';}
@@ -1903,6 +1904,153 @@
         finally{if(subtitleApiController===ctrl)subtitleApiController=null;}
     }
 
+    // Preprocess only: never capture playback, microphone or a DRM stream.
+    const ASR_MAX_BYTES=64*1024*1024,ASR_MAX_SECONDS=600,ASR_SAMPLE_RATE=16000;
+    function asrCheck(signal){if(signal?.aborted){const e=Error('ASR đã hủy');e.name='AbortError';throw e;}}
+    function asrDirectUrl(value){try{const u=new URL(value,location.href);return /^https?:$/.test(u.protocol)&&!u.username&&!u.password&&!/\.(m3u8|mpd)(?:$|\?)/i.test(u.pathname)?u.href:null;}catch{return null;}}
+    function asrSourceKey(info){
+        if(info.bvid&&info.cid)return JSON.stringify(['bilibili',info.bvid,String(info.cid)]);
+        const src=asrDirectUrl(info.video?.currentSrc||info.video?.src||'');if(!src)throw Error('ASR chưa hỗ trợ blob, HLS/DASH tổng quát hoặc DRM');
+        return JSON.stringify(['direct',src,info.duration]);
+    }
+    function asrGmGet(url,signal,progress,{json=false,referer=false}={}){
+        return new Promise((resolve,reject)=>{
+            asrCheck(signal);let handle,settled=false;
+            const finish=(err,value)=>{if(settled)return;settled=true;signal.removeEventListener('abort',abort);err?reject(err):resolve(value);};
+            const abort=()=>{finish(Object.assign(Error('ASR đã hủy'),{name:'AbortError'}));handle?.abort?.();};
+            signal.addEventListener('abort',abort,{once:true});
+            try{handle=GM_xmlhttpRequest({method:'GET',url,anonymous:true,responseType:json?'text':'arraybuffer',timeout:120000,headers:referer?{Referer:'https://www.bilibili.com/'}:{},
+                onprogress:e=>{if(!json&&(e.loaded>ASR_MAX_BYTES||e.total>ASR_MAX_BYTES)){finish(Error('Audio vượt giới hạn 64 MiB'));handle?.abort?.();}else if(!json)progress(e.loaded,e.total);},
+                onload:r=>{if(r.status!==200){finish(Error('Nguồn audio HTTP '+r.status));return;}try{if(json){finish(null,JSON.parse(r.responseText||r.response));return;}if(!r.response?.byteLength||r.response.byteLength>ASR_MAX_BYTES)throw Error('Audio rỗng hoặc vượt 64 MiB');finish(null,new Blob([r.response]));}catch(e){finish(e);}},
+                onerror:()=>finish(Error('Không tải được nguồn audio')),ontimeout:()=>finish(Error('Tải audio quá thời gian')),onabort:abort});}catch(e){finish(e);}
+        });
+    }
+    async function asrResolveAudio(info,signal){
+        if(!info.bvid||!info.cid){const url=asrDirectUrl(info.video?.currentSrc||info.video?.src||'');if(!url)throw Error('Không có URL media trực tiếp');return {url,bilibili:false};}
+        const query=new URLSearchParams({bvid:info.bvid,cid:String(info.cid),fnval:'16',qn:'64'});
+        const j=await asrGmGet('https://api.bilibili.com/x/player/playurl?'+query,signal,()=>{},{json:true});
+        if(j.code!==0||!Array.isArray(j.data?.dash?.audio))throw Error('Bilibili không trả về DASH audio công khai');
+        const items=j.data.dash.audio.filter(a=>a.baseUrl||a.base_url).sort((a,b)=>(Number(a.bandwidth)||0)-(Number(b.bandwidth)||0));
+        for(const a of items){for(const raw of [a.baseUrl||a.base_url,...(a.backupUrl||a.backup_url||[])]){
+            const url=asrDirectUrl(raw);if(url&&/(^|\.)(bilivideo\.com|bilivideo\.cn|hdslb\.com)$/.test(new URL(url).hostname))return {url,bilibili:true};
+        }}
+        throw Error('Không tìm thấy CDN audio Bilibili được hỗ trợ');
+    }
+    async function asrDownloadAudio(source,signal,progress){
+        if(source.bilibili)return asrGmGet(source.url,signal,progress,{referer:true});
+        const response=await fetch(source.url,{signal,credentials:'same-origin'});
+        if(!response.ok)throw Error('Media HTTP '+response.status);
+        const total=Number(response.headers.get('content-length'))||0;
+        if(total>ASR_MAX_BYTES)throw Error('Media vượt giới hạn 64 MiB');
+        if(!response.body)throw Error('Trình duyệt không hỗ trợ tải có giới hạn');
+        const reader=response.body.getReader(),parts=[];let size=0;
+        try{while(true){asrCheck(signal);const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>ASR_MAX_BYTES)throw Error('Media vượt giới hạn 64 MiB');parts.push(value);progress(size,total);}}
+        finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
+        if(!size)throw Error('Media rỗng');return new Blob(parts);
+    }
+    async function asrDecodeAudio(blob,signal){
+        asrCheck(signal);const ctx=new AudioContext({sampleRate:ASR_SAMPLE_RATE});
+        try{const data=await blob.arrayBuffer();asrCheck(signal);const audio=await ctx.decodeAudioData(data);asrCheck(signal);
+            if(!Number.isFinite(audio.duration)||audio.duration>ASR_MAX_SECONDS+1)throw Error('Bản thử nghiệm chỉ hỗ trợ tối đa 10 phút');
+            const pcm=new Float32Array(audio.length);for(let channel=0;channel<audio.numberOfChannels;channel++){const input=audio.getChannelData(channel);for(let i=0;i<pcm.length;i++)pcm[i]+=input[i]/audio.numberOfChannels;}
+            if(audio.sampleRate!==ASR_SAMPLE_RATE)throw Error('Không giải mã được PCM 16 kHz');return pcm;
+        }finally{await ctx.close().catch(()=>{});}
+    }
+
+    // Two bounded slots per origin: original audio and resumable transcription.
+    // IndexedDB failure must never prevent a manually requested transcription.
+    async function asrCacheAccess(key,value){
+        if(typeof indexedDB==='undefined')return null;
+        let db;try{
+            db=await new Promise((resolve,reject)=>{const req=indexedDB.open('wv-asr-v1',1);req.onupgradeneeded=()=>req.result.createObjectStore('slots');req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);req.onblocked=()=>reject(Error('ASR cache blocked'));});
+            return await new Promise((resolve,reject)=>{const write=value!==undefined,tx=db.transaction('slots',write?'readwrite':'readonly'),store=tx.objectStore('slots'),req=write?store.put(value,key):store.get(key);tx.oncomplete=()=>resolve(write?true:req.result||null);tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error);});
+        }catch{return null;}finally{db?.close();}
+    }
+
+    const ASR_MODEL='onnx-community/whisper-base',ASR_REVISION='whisper-base-fp32-silero5.1.2-v1';
+    const ASR_TRANSFORMERS='https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1';
+    const ASR_ORT='https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/';
+    const ASR_VAD_MODEL='https://raw.githubusercontent.com/snakers4/silero-vad/v5.1.2/src/silero_vad/data/silero_vad.onnx';
+    function asrSpeechWindows(probabilities,samples){
+        const frames=[];let start=-1,last=-1;
+        for(let i=0;i<probabilities.length;i++){
+            if(probabilities[i]>=.5){if(start<0)start=i;last=i;}
+            if(start>=0&&i-last>=11){if(last-start>=7)frames.push([start*512,(last+1)*512]);start=last=-1;}
+        }
+        if(start>=0&&last-start>=7)frames.push([start*512,(last+1)*512]);
+        const result=[];let previousEnd=0;
+        for(const [a,b] of frames){let from=Math.max(previousEnd,0,a-3200),end=Math.min(samples,b+3200);
+            while(from<end){const to=Math.min(end,from+25*16000);if(to>from)result.push([from,to]);from=to;}previousEnd=end;
+        }
+        return result;
+    }
+    async function asrVad(pcm,signal,report){
+        const ort=await import(ASR_ORT+'ort.wasm.min.mjs');asrCheck(signal);ort.env.wasm.numThreads=1;ort.env.wasm.wasmPaths=ASR_ORT;
+        const session=await ort.InferenceSession.create(ASR_VAD_MODEL,{executionProviders:['wasm']});
+        let state=new Float32Array(256),context=new Float32Array(64);const probabilities=[];
+        try{for(let offset=0;offset<pcm.length;offset+=512){asrCheck(signal);
+            const input=new Float32Array(576);input.set(context);input.set(pcm.subarray(offset,offset+512),64);context=input.slice(512);
+            const feeds={input:new ort.Tensor('float32',input,[1,576]),state:new ort.Tensor('float32',state,[2,1,128]),sr:new ort.Tensor('int64',BigInt64Array.of(16000n),[])};
+            let output;try{output=await session.run(feeds);probabilities.push(Number(output.output.data[0]));state=new Float32Array(output.stateN.data);}finally{for(const t of Object.values(feeds))t.dispose?.();if(output)for(const t of Object.values(output))t.dispose?.();}
+            if(probabilities.length%64===0)report('VAD '+Math.floor(100*offset/pcm.length)+'%');
+        }}finally{await session.release();}
+        return asrSpeechWindows(probabilities,pcm.length);
+    }
+    function asrTimestampCues(result,from,to){
+        const chunks=Array.isArray(result?.chunks)?result.chunks:[],duration=(to-from)/16000,offset=from/16000;
+        const cues=[];for(const chunk of chunks){const text=typeof chunk.text==='string'?chunk.text.trim():'',stamp=chunk.timestamp;if(!text||!Array.isArray(stamp)||!Number.isFinite(stamp[0]))continue;
+            const start=Math.max(0,Math.min(duration,stamp[0])),end=Math.max(0,Math.min(duration,stamp[1]==null?duration:Number(stamp[1])));if(end>start)cues.push({start:offset+start,end:offset+end,text});}
+        return cues.sort((a,b)=>a.start-b.start);
+    }
+    async function asrTranscribe(pcm,windows,checkpoint,signal,report,save){
+        if(!navigator.gpu)throw Error('Whisper yêu cầu WebGPU; chưa hỗ trợ thiết bị này');
+        report('Đang tải Whisper Base FP32…');const {pipeline,env}=await import(ASR_TRANSFORMERS);asrCheck(signal);env.allowLocalModels=false;
+        const transcriber=await pipeline('automatic-speech-recognition',ASR_MODEL,{device:'webgpu',dtype:'fp32',progress_callback:p=>{if(p.status==='progress'&&Number.isFinite(p.progress))report('Whisper '+Math.round(p.progress)+'%');}});
+        const cues=checkpoint?.cues?.slice()||[];let i=checkpoint?.next||0;
+        try{for(;i<windows.length;i++){asrCheck(signal);const [from,to]=windows[i];report('Whisper '+(i+1)+'/'+windows.length);
+            const result=await transcriber(pcm.slice(from,to),{return_timestamps:true,task:'transcribe'});asrCheck(signal);
+            cues.push(...asrTimestampCues(result,from,to));await save({next:i+1,cues});}
+        }finally{await transcriber.dispose?.();}
+        return cues;
+    }
+
+    let asrJob=null,asrGeneratedTrack=null;
+    function asrTrackFor(key){return asrGeneratedTrack?.identity===key?asrGeneratedTrack:null;}
+    function cancelAsr(clear=false){asrJob?.controller.abort();if(clear)asrGeneratedTrack=null;}
+    function asrReport(text){const out=$?.('wvAsrStatus');if(out)out.textContent=text;}
+    async function startAsr(){
+        if(asrJob)return;
+        const key=videoKey(),controller=new AbortController(),signal=controller.signal,job={key,controller};asrJob=job;
+        const valid=()=>asrJob===job&&!signal.aborted&&videoKey()===key;
+        const check=()=>{asrCheck(signal);if(!valid())throw Error('Video đã đổi');};
+        const report=text=>{if(valid())asrReport(text);};
+        const button=$('wvAsrStart'),cancel=$('wvAsrCancel');button.disabled=true;cancel.disabled=false;
+        try{
+            if(!navigator.gpu)throw Error('Không có WebGPU');
+            const info=mediaInfo?.key===key?mediaInfo:await siteAdapter.getMedia(valid);check();
+            if(!Number.isFinite(info.duration)||info.duration<=0||info.duration>ASR_MAX_SECONDS)throw Error('Bản thử nghiệm chỉ hỗ trợ video có thời lượng tối đa 10 phút');
+            const sourceKey=asrSourceKey(info),signature=JSON.stringify([sourceKey,ASR_REVISION,info.duration]);
+            let checkpoint=await asrCacheAccess('progress');check();
+            if(checkpoint?.signature!==signature)checkpoint=null;
+            let cues=checkpoint?.complete?checkpoint.cues:null;
+            if(!cues){
+                const cached=await asrCacheAccess('audio');check();let blob=cached?.key===sourceKey?cached.blob:null;
+                if(!blob){report('Đang tìm audio nguồn…');const source=await asrResolveAudio(info,signal);check();blob=await asrDownloadAudio(source,signal,(n,total)=>report('Tải audio '+(n/1048576).toFixed(1)+' MiB'+(total?' / '+(total/1048576).toFixed(1):'')));check();await asrCacheAccess('audio',{key:sourceKey,blob});}
+                check();report('Đang giải mã PCM 16 kHz…');const pcm=await asrDecodeAudio(blob,signal);check();
+                const windows=checkpoint?.samples===pcm.length&&Array.isArray(checkpoint.windows)?checkpoint.windows:await asrVad(pcm,signal,report);check();
+                if(checkpoint?.samples!==pcm.length)checkpoint=null;
+                const save=async data=>{check();await asrCacheAccess('progress',{signature,samples:pcm.length,windows,...data});};
+                await save(checkpoint?{next:checkpoint.next,cues:checkpoint.cues}:{next:0,cues:[]});
+                cues=windows.length?await asrTranscribe(pcm,windows,checkpoint,signal,report,save):[];check();
+                await asrCacheAccess('progress',{signature,samples:pcm.length,windows,next:windows.length,cues,complete:true});
+            }
+            check();if(!cues.length)throw Error('Không tìm thấy lời nói có timestamp hợp lệ');
+            asrGeneratedTrack={uid:'local-asr:'+ASR_REVISION,revision:ASR_REVISION+':'+cues.length,identity:key,generatedAsr:true,lan:'und',lan_doc:'Whisper Base',source:'ASR local',cues};
+            report('Hoàn thành '+cues.length+' cue; chọn Whisper Base trong Nguồn phụ đề');scheduleSubtitleDiscovery(0);
+        }catch(e){if(asrJob===job&&videoKey()===key)asrReport(signal.aborted?'Đã hủy ASR; checkpoint được giữ':String(e.message||e));}
+        finally{if(asrJob===job){asrJob=null;button.disabled=false;cancel.disabled=true;}}
+    }
+
     function trackLanguage(t){return t?.overrideLang||t?.detectedLang||normalizeLanguage(t?.lan);}
     function trackLabel(t,i){const lang=trackLanguage(t),name=t.lan_doc||'Phụ đề '+(i+1);return name+' · '+languageName(lang)+' ('+lang+')'+(t.source?' · '+t.source:'');}
     function subtitleTrackKey(t){return t?.uid||t?.subtitle_url||String(t?.id??'')+'|'+(t?.source||'')+'|'+(t?.lan||'')+'|'+(t?.lan_doc||'');}
@@ -1925,7 +2073,7 @@
         try{
             status('Đang tải phụ đề...');const info=mediaInfo;
             if(!info||info.key!==key)throw Error('Subtitle identity mismatch');
-            const cues=track.externalApi?(track.identity===key?track.cues:[]):await siteAdapter.getCues(track,info);
+            const cues=(track.externalApi||track.generatedAsr)?(track.identity===key?track.cues:[]):await siteAdapter.getCues(track,info);
             if(token!==generation||key!==videoKey())return false;
             segments=cues.filter(s=>Number.isFinite(s.start)&&Number.isFinite(s.end)&&s.end>s.start&&s.text).sort((a,b)=>a.start-b.start);
             const rawCount=segments.length,duration=Number(info.duration),limit=Number.isFinite(duration)&&duration>0?duration:Infinity;
@@ -1960,6 +2108,7 @@
                 if(external)found=[external];
             }
             if(!valid())return false;
+            const generated=typeof asrTrackFor==='function'?asrTrackFor(key):null;if(generated)found=[...found,generated];
             const old=new Map(tracks.map(t=>[subtitleTrackKey(t),t]));
             const previous=selectedTrackId||subtitleTrackKey(tracks[Number($('tracks').value)]);
             const unique=new Map();
@@ -2161,7 +2310,7 @@
         runtimeSuspended=true;runtimeWasFrozen=true;
         runtimeResumePoint={key:videoKey(),items:sentences,cursor,time:video?.currentTime||0};
         if(runtimeTimer!==null)clearTimeout(runtimeTimer);runtimeTimer=null;runtimeTimerAt=0;
-        clearTimeout(autoTimer);pauseSubtitleDiscovery();suspendCaptionPresentation();
+        clearTimeout(autoTimer);if(typeof cancelAsr==='function')cancelAsr();pauseSubtitleDiscovery();suspendCaptionPresentation();
         if(typeof stopVoicePreviews==='function')stopVoicePreviews();
         if(typeof $==='function')$('wvServiceManager')?.stopTests?.();
         // Successful translation/audio cache entries survive a browser freeze/BFCache.
@@ -2535,6 +2684,9 @@
         const subtitleApiLabel=make('label','','API phụ đề dự phòng'),subtitleApiSelect=make('select');subtitleApiSelect.id='wvSubtitleProvider';subtitleApiLabel.append(subtitleApiSelect);
         contents['source-info'].append(subtitleApiLabel,make('small','','Chỉ dùng khi không thấy softsub. Khi chọn API, URL trang video và các tham số nhận dạng video được gửi tới dịch vụ đã chọn. Không gửi cookie hoặc URL luồng media.'));
         refreshSubtitleApiOptions();
+        const asrStart=make('button','','Tạo phụ đề ASR (thử nghiệm)'),asrCancel=make('button','','Hủy ASR'),asrStatus=make('small','','Whisper Base FP32 / Silero VAD · tối đa 10 phút, media 64 MiB. Chạy cục bộ, tải model khi nhấn; không thu âm đang phát.');
+        asrStart.id='wvAsrStart';asrCancel.id='wvAsrCancel';asrStatus.id='wvAsrStatus';asrCancel.disabled=true;
+        asrStart.onclick=()=>startAsr();asrCancel.onclick=()=>cancelAsr();contents['source-info'].append(asrStart,asrCancel,asrStatus);
         subtitleApiSelect.onchange=()=>{try{localStorage.setItem('wv-subtitle-api',subtitleApiSelect.value);}catch{}cancelSubtitleApi();scheduleSubtitleDiscovery(100);};
         const duck=$('duckSettings'),duckDetails=make('details');duckDetails.append(make('summary','','Thời gian giảm âm'));for(const id of ['duckAttack','duckHold','duckRelease'])duckDetails.append(label(id));duck.append(duckDetails);const level=$('duckLevel');level.type='range';level.style.width='100%';level.style.maxWidth='none';level.addEventListener('input',()=>level.dispatchEvent(new Event('change',{bubbles:true})));
         const duckActual=make('small');duckActual.id='wvDuckActual';duck.prepend(duckActual);
