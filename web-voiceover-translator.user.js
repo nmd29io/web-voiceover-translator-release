@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web Voice-over Translator (Preview)
 // @namespace    https://github.com/nmd29io/web-voiceover-translator
-// @version      0.1.50
+// @version      0.1.51
 // @author       nmd29io
 // @description  Subtitle translation and synchronized voice-over for web videos.
 // @homepageURL  https://github.com/nmd29io/web-voiceover-translator-release
@@ -36,7 +36,7 @@
 
 (function () {
     'use strict';
-    const VERSION = '0.1.50';
+    const VERSION = '0.1.51';
 
     // With @grant, the script runs in an isolated sandbox.
     // Use unsafeWindow to access page data and hook fetch/XHR.
@@ -232,55 +232,6 @@
     })();
 
     // ==================== 2. Video metadata ====================
-
-    /** Read video BVID, AID, CID, title and part. */
-    function getVideoInfo() {
-        const info = { bvid: '', aid: null, cid: null, title: '', p: 1, totalP: 1 };
-
-        info.bvid = currentBvid();
-
-        const pStr = new URLSearchParams(location.search).get('p');
-        if (pStr) info.p = parseInt(pStr, 10) || 1;
-
-        const st = pageWindow.__INITIAL_STATE__;
-        if (st) {
-            // Regular video uploads
-            const vd = st.videoData?.bvid === info.bvid ? st.videoData : null;
-            if (vd) {
-                if (vd.aid) info.aid = vd.aid;
-                if (vd.bvid) info.bvid = vd.bvid;
-                info.title = vd.title || info.title;
-                if (Array.isArray(vd.pages) && vd.pages.length) {
-                    info.totalP = vd.pages.length;
-                    const page = vd.pages[info.p - 1] || vd.pages[0];
-                    info.cid = page && page.cid;
-                } else if (vd.cid) {
-                    info.cid = vd.cid;
-                }
-            }
-            // Series and films
-            const ep = location.pathname.startsWith('/bangumi/') ? st.epInfo : null;
-            if (ep) {
-                if (ep.aid) info.aid = ep.aid;
-                if (ep.cid) info.cid = ep.cid;
-                if (ep.bvid) info.bvid = ep.bvid;
-                const media = st.mediaInfo && st.mediaInfo.title;
-                info.title = [media, ep.title].filter(Boolean).join(' ') || info.title;
-            }
-        }
-
-        // Fallback to session capture only when it matches the current video.
-        if (store.key === bilibiliKey()) {
-            if (info.cid == null) info.cid = store.cid;
-            if (info.aid == null) info.aid = store.aid;
-            if (!info.bvid) info.bvid = store.bvid;
-        }
-
-        if (!info.title) {
-            info.title = document.title.replace(/[_-]哔哩哔哩.*$/, '').trim();
-        }
-        return info;
-    }
 
     /** Request subtitle tracks from the player API. */
     function verifiedApiSubs(json, info) {
@@ -1230,14 +1181,11 @@
     });}
 
     const provider=id=>$(id)?.value||'';
-    const isIndex=p=>serviceProviderFor(p)?.serviceId==='builtin:index';
-    const modelFor=p=>serviceProviderFor(p)?.model||'';
     const translations = new Map(), pending = new Map();
 
     // All translation models, including defaults, use the shared service registry.
     const customFor=id=>{const p=serviceProviderFor(id);return p?.kind==='translation'?p:null;};
     const usesChat=id=>{const p=customFor(id);return !!p&&p.type!=='stv';};
-    function installCustomProviderEditor(){installServiceManager();}
     function requestCustomChat(p,input,callback,options={}){
         return requestServiceTextCallback(p,input,(err,text,raw,diagnostics={})=>{
             callback(err,text,raw,{provider:p.id,contextSent:false,...diagnostics});
@@ -1249,7 +1197,6 @@
     function normalizeBuffer(){bufferConfig.batchMax=clamp(Math.round(bufferConfig.batchMax),1,15);bufferConfig.bufferMax=clamp(Math.round(bufferConfig.bufferMax),bufferConfig.batchMax,600);bufferConfig.audioMB=clamp(Math.round(bufferConfig.audioMB),32,256);bufferConfig.audioParallel=clamp(Math.round(bufferConfig.audioParallel),1,16);}
     try{const saved=JSON.parse(localStorage.getItem('bili-ai-buffer-unified')||'{}');for(const k of Object.keys(bufferDefaults))if(Number.isFinite(saved[k]))bufferConfig[k]=saved[k];}catch{}
     normalizeBuffer();
-    const refillThreshold=()=>bufferConfig.bufferMax-bufferConfig.batchMax;
     let bufferEnd=-1;
     function bufferWindow(start,total,end,max,batch){return end<start||end-start<=max-batch?Math.min(total,start+max):Math.min(total,end,start+max);}
     function sharedEnd(start){bufferEnd=bufferWindow(start,sentences.length,bufferEnd,bufferConfig.bufferMax,bufferConfig.batchMax);return bufferEnd;}
@@ -1395,7 +1342,6 @@
     function ttsSystemVoice(p){const available=Array.from(synth?.getVoices?.()||voices);const saved=!p?.voice?speechWorkingVoices.get(voiceLanguage()):undefined;return available.find(v=>v.voiceURI===saved)||available.find(v=>v.voiceURI===ttsVoiceId(p));}
     const edgeVoiceCatalog={vi:['vi-VN-HoaiMyNeural','vi-VN-NamMinhNeural'],en:['en-US-JennyNeural','en-US-GuyNeural'],zh:['zh-CN-XiaoxiaoNeural','zh-CN-YunxiNeural'],'zh-Hant':['zh-TW-HsiaoChenNeural','zh-TW-YunJheNeural'],ja:['ja-JP-NanamiNeural','ja-JP-KeitaNeural'],ko:['ko-KR-SunHiNeural','ko-KR-InJoonNeural'],th:['th-TH-PremwadeeNeural','th-TH-NiwatNeural'],id:['id-ID-GadisNeural','id-ID-ArdiNeural'],fr:['fr-FR-DeniseNeural','fr-FR-HenriNeural'],de:['de-DE-KatjaNeural','de-DE-ConradNeural'],es:['es-ES-ElviraNeural','es-ES-AlvaroNeural'],pt:['pt-BR-FranciscaNeural','pt-BR-AntonioNeural'],ru:['ru-RU-SvetlanaNeural','ru-RU-DmitryNeural'],ar:['ar-SA-ZariyahNeural','ar-SA-HamedNeural'],hi:['hi-IN-SwaraNeural','hi-IN-MadhurNeural'],it:['it-IT-ElsaNeural','it-IT-DiegoNeural'],tr:['tr-TR-EmelNeural','tr-TR-AhmetNeural']};
     function voiceLanguage(){const lang=$('translate').checked?targetLanguage():sourceLanguage();return lang==='und'?(normalizeLanguage(navigator.language)==='und'?'en':normalizeLanguage(navigator.language)):lang;}
-    function voiceBase(){return voiceLanguage().split('-')[0];}
     function ttsVoiceLabel(p){
         if(!p)return 'Chưa chọn giọng';
         if(!p.voice)return 'Tự động';
@@ -1426,8 +1372,6 @@
         if(p.type!=='edge')return customTtsAudio(p,text,signal);
         return executeEdgeTts(p,text,signal);
     }
-    function ttsEndpoint(p){return serviceEndpoint(p,'tts');}
-    function ttsTemplate(value,vars){return serviceTemplate(value,vars);}
     function customTtsAudio(p,text,signal){return requestServiceAudio(p,text,signal);}
 
     async function executeEdgeTts(p,text,signal){
@@ -1916,7 +1860,7 @@
         else{cancelAudioJobs();stop();$('audioStats').textContent='TTS đang tắt';}
         renderMetrics();
     }
-    let nextTranslation=0,nextAudio=0,nextMetrics=0,nextCaption=0,nextBind=0;
+    let nextTranslation=0,nextAudio=0,nextMetrics=0,nextCaption=0;
 
     // External subtitle fallback is opt-in, per site, with one cached attempt per media/configuration.
     let subtitleApiController=null,subtitleApiCache=null,subtitleApiEpoch=0;
@@ -2978,7 +2922,7 @@
         const testBox=document.createElement('div');testBox.style.cssText='padding:6px;border:1px solid #555';const runButton=document.createElement('button'),exportButton=document.createElement('button'),testStatus=document.createElement('pre');runButton.textContent='Run provider tests';exportButton.textContent='Export report JSON';testStatus.style.whiteSpace='pre-wrap';testBox.append(runButton,exportButton,testStatus);$('inspectList').parentElement.append(testBox);
         let report=[];runButton.onclick=async()=>{runButton.disabled=true;report=[];try{for(const {id:p} of serviceProviders('translation')){const started=performance.now();const result=await new Promise(resolve=>providerBatch(p,[{contextIndex:1,text:'你是谁？'}],'Translate into Vietnamese. Return only dialogue: 你是谁？',(error,values)=>resolve({provider:p,error,values,ms:performance.now()-started})));report.push(result);testStatus.textContent=JSON.stringify(report,null,2);}}finally{runButton.disabled=false;}};
         exportButton.onclick=()=>download('bilibili-runtime-report.json',JSON.stringify({version:VERSION,tests:report,latencies:providerSamples,audio:{generated:audioGenerated,errors:audioErrors,underruns:audioUnderruns,bytes:audioBytes},skippedLate},null,2),false);
-        installCustomProviderEditor();
+        installServiceManager();
         installCustomTtsEditor(voiceTest);
         const layout=installControlLayout({viewport:panel.viewport});
         panel.connectLayout(layout);
