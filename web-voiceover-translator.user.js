@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web Voice-over Translator (Preview)
 // @namespace    https://github.com/nmd29io/web-voiceover-translator
-// @version      0.1.36
+// @version      0.1.37
 // @author       nmd29io
 // @description  Subtitle translation and synchronized voice-over for web videos.
 // @homepageURL  https://github.com/nmd29io/web-voiceover-translator-release
@@ -36,7 +36,7 @@
 
 (function () {
     'use strict';
-    const VERSION = '0.1.36';
+    const VERSION = '0.1.37';
 
     // With @grant, the script runs in an isolated sandbox.
     // Use unsafeWindow to access page data and hook fetch/XHR.
@@ -689,7 +689,8 @@
         }
     }catch(e){serviceRegistryIssue=e.message;}
     function serviceRecords(){return serviceClone(services);}
-    function flattenServiceModel(service,model){return {...service,...model,id:model.id,serviceId:service.id,serviceName:service.name,modelName:model.name,name:service.name+' · '+model.name,apiKey:service.apiKeys?.[0]||'',revision:String(service.revision)+':'+String(model.revision),models:undefined};}
+    function serviceModelLabel(service,model){return service.models?.length===1?service.name:model.name;}
+    function flattenServiceModel(service,model){return {...service,...model,id:model.id,serviceId:service.id,serviceName:service.name,modelName:model.name,displayName:serviceModelLabel(service,model),name:service.name+' · '+model.name,apiKey:service.apiKeys?.[0]||'',revision:String(service.revision)+':'+String(model.revision),models:undefined};}
     function serviceProviders(kind){return services.flatMap(service=>service.models.filter(model=>!kind||model.kind===kind).map(model=>flattenServiceModel(service,model)));}
     function serviceProviderFor(id){return serviceProviders().find(model=>model.id===id);}
     function onServiceRegistryChange(listener){serviceListeners.add(listener);return ()=>serviceListeners.delete(listener);}
@@ -1157,7 +1158,7 @@
     function customTtsAudio(p,text,signal){return requestServiceAudio(p,text,signal);}
     const edgeVoiceCatalog={vi:['vi-VN-HoaiMyNeural','vi-VN-NamMinhNeural'],en:['en-US-JennyNeural','en-US-GuyNeural'],zh:['zh-CN-XiaoxiaoNeural','zh-CN-YunxiNeural'],'zh-Hant':['zh-TW-HsiaoChenNeural','zh-TW-YunJheNeural'],ja:['ja-JP-NanamiNeural','ja-JP-KeitaNeural'],ko:['ko-KR-SunHiNeural','ko-KR-InJoonNeural'],th:['th-TH-PremwadeeNeural','th-TH-NiwatNeural'],id:['id-ID-GadisNeural','id-ID-ArdiNeural'],fr:['fr-FR-DeniseNeural','fr-FR-HenriNeural'],de:['de-DE-KatjaNeural','de-DE-ConradNeural'],es:['es-ES-ElviraNeural','es-ES-AlvaroNeural'],pt:['pt-BR-FranciscaNeural','pt-BR-AntonioNeural'],ru:['ru-RU-SvetlanaNeural','ru-RU-DmitryNeural'],ar:['ar-SA-ZariyahNeural','ar-SA-HamedNeural'],hi:['hi-IN-SwaraNeural','hi-IN-MadhurNeural'],it:['it-IT-ElsaNeural','it-IT-DiegoNeural'],tr:['tr-TR-EmelNeural','tr-TR-AhmetNeural']};
     function refreshEdgeVoices(){const lang=voiceLanguage(),sel=$('edgeVoice'),list=edgeVoiceCatalog[lang]||[];if(sel.dataset.language===lang)return;let saved;try{saved=localStorage.getItem('wv-edge-voice-'+lang)||(lang==='vi'?localStorage.getItem('bili-ai-edgeVoice'):null);}catch{}sel.replaceChildren(...list.map(v=>new Option(v.replace(/Neural$/,'').split('-').pop()+' · '+languageName(lang),v)));sel.dataset.language=lang;sel.value=list.includes(saved)?saved:list[0]||'';}
-    function refreshTtsVoiceUI(){refreshEdgeVoices();const p=ttsPrimary(),backup=ttsFallback(),edge=[p,backup].some(x=>x?.type==='edge'&&!x.voice),speech=[p,backup].some(x=>x?.type==='speech'&&!x.voice);$('edgeVoice').hidden=!edge;$('voices').hidden=!speech;const voice=$('customTtsVoice');if(voice){voice.hidden=!p?.voice;voice.textContent=p?.voice?'Giọng: '+p.voice:'';}const fallback=$('ttsFallbackProvider');if(fallback)fallback.hidden=false;if(p)$('voiceStatus').textContent=p.modelName||p.name;else $('voiceStatus').textContent='Chưa chọn model TTS';refreshTtsSettings?.();}
+    function refreshTtsVoiceUI(){refreshEdgeVoices();const p=ttsPrimary(),backup=ttsFallback(),edge=[p,backup].some(x=>x?.type==='edge'&&!x.voice),speech=[p,backup].some(x=>x?.type==='speech'&&!x.voice);$('edgeVoice').hidden=!edge;$('voices').hidden=!speech;const voice=$('customTtsVoice');if(voice){voice.hidden=!p?.voice;voice.textContent=p?.voice?'Giọng: '+p.voice:'';}const fallback=$('ttsFallbackProvider');if(fallback)fallback.hidden=false;if(p)$('voiceStatus').textContent=ttsVoiceLabel(p);else $('voiceStatus').textContent='Chưa chọn model TTS';refreshTtsSettings?.();}
     function ttsTestText(){return ({vi:'Xin chào, đây là giọng đọc thử.',en:'Hello, this is a voice test.',zh:'你好，这是语音测试。','zh-Hant':'你好，這是語音測試。',ja:'こんにちは、音声テストです。',ko:'안녕하세요. 음성 테스트입니다.',fr:'Bonjour, ceci est un test vocal.',de:'Hallo, dies ist ein Sprachtest.',es:'Hola, esta es una prueba de voz.',th:'สวัสดี นี่คือการทดสอบเสียง',id:'Halo, ini tes suara.',pt:'Olá, este é um teste de voz.',ru:'Здравствуйте, это проверка голоса.',ar:'مرحبا، هذا اختبار صوتي.',hi:'नमस्ते, यह आवाज़ का परीक्षण है。',it:'Ciao, questa è una prova vocale.',tr:'Merhaba, bu bir ses testidir.'})[voiceLanguage()]||'123.';}
     let systemVoicePreview=null,systemVoiceRetry=null,voicePreviewStopper=null,refreshTtsSettings=null;
     function previewStatus(text){for(const id of ['voiceStatus','ttsTestStatus']){const node=$?.(id);if(node)node.textContent=text;}}
@@ -1169,9 +1170,23 @@
         // closing settings must never cancel an active narration utterance.
         if(!utterance)try{synth?.cancel();}catch{}
     }
+    function ttsVoiceLabel(p){
+        if(!p)return 'Chưa chọn giọng';
+        if(!p.voice)return 'Tự động';
+        if(p.voice==='default')return 'Mặc định hệ thống';
+        if(p.type==='speech')return ttsSystemVoice(p)?.name||p.voice;
+        if(p.type==='edge')return p.voice.replace(/Neural$/,'').split('-').pop();
+        return p.voice;
+    }
+    // Keep the user's enabled setting unchanged. Pause the media before
+    // canceling an in-flight utterance so narration cannot race the preview.
+    function prepareTtsPreview(){
+        if(video&&!video.paused){video.pause();if(!video.paused)throw Error('Không thể tạm dừng video');}
+        if(active||utterance||audioPlayer){const interrupted=active,index=interrupted?sentences.indexOf(interrupted):-1;stop(false);if(index>=0&&video&&syncCueWindow(interrupted,index).deadline>video.currentTime)cursor=Math.min(cursor,index);}
+    }
     function stopVoicePreviews(){if(typeof stopBufferPreview==='function')stopBufferPreview();stopSystemVoicePreview();voicePreviewStopper?.();}
-    function startSystemVoicePreview(provider=null,text=ttsTestText(),report=previewStatus,testLanguage=voiceLanguage(),strict=false){
-        if(enabled||active){report('Tắt TTS trước khi nghe thử');return;}
+    function startSystemVoicePreview(provider=null,text=ttsTestText(),report=previewStatus,testLanguage=voiceLanguage(),strict=false,allowPaused=false){
+        if(active||utterance||enabled&&!allowPaused){report('Đang phát thuyết minh');return;}
         stopSystemVoicePreview();
         if(!systemSpeechAvailable()){report('Web Speech không khả dụng');return;}
         const available=Array.from(synth?.getVoices?.()||voices),selected=provider?ttsSystemVoice(provider):available.find(v=>v.voiceURI===$('voices').value);
@@ -1185,7 +1200,7 @@
         const describe=c=>c.voice?c.voice.name+' · '+c.voice.lang+' · '+(c.voice.localService?'Local':'Online'):(c.locale?'Mặc định · '+c.locale:'Mặc định trình duyệt · không ép ngôn ngữ');
         const recoverable=new Set(['synthesis-failed','synthesis-unavailable','voice-unavailable','language-unavailable','audio-busy','network']);
         function attempt(index){
-            if(enabled||active||utterance){stopSystemVoicePreview();return;}
+            if(active||utterance||enabled&&!allowPaused){stopSystemVoicePreview();return;}
             const c=candidates[index],u=new pageWindow.SpeechSynthesisUtterance(text);let started=false;
             if(c.voice)u.voice=c.voice;if(c.locale)u.lang=c.locale;u.volume=ttsVolume;if(typeof preferredSpeechRate==='function')u.rate=preferredSpeechRate();
             systemVoicePreview=u;
@@ -1220,9 +1235,9 @@
         function options(initial=false){let selected=engine.value,backup=fallback.value;
             if(initial)try{selected=localStorage.getItem('bili-ai-engine')||selected;backup=localStorage.getItem('bili-ai-ttsFallbackProvider')??(['system','speech'].includes(selected)?'':'system');}catch{}
             if(selected==='speech')selected='system';
-            const models=serviceProviders('tts');engine.replaceChildren(new Option('Chưa chọn',''),...models.map(p=>new Option(p.modelName||p.name,p.id)));
+            const models=serviceProviders('tts');engine.replaceChildren(new Option('Chưa chọn',''),...models.map(p=>new Option(p.displayName||p.modelName||p.name,p.id)));
             engine.value=models.some(p=>p.id===selected)?selected:'';
-            fallback.replaceChildren(new Option('Không dùng',''),...models.filter(p=>p.id!==engine.value).map(p=>new Option(p.modelName||p.name,p.id)));
+            fallback.replaceChildren(new Option('Không dùng',''),...models.filter(p=>p.id!==engine.value).map(p=>new Option(p.displayName||p.modelName||p.name,p.id)));
             fallback.value=$('speechFallback').checked&&[...fallback.options].some(o=>o.value===backup)?backup:'';
             fallback.hidden=false;
         }
@@ -1230,8 +1245,8 @@
         function routingChanged(){stopTest();options();persist();edgeCooldownUntil=0;cancelAudioJobs();stop();reposition();loadVoices();wake();}
         voiceTest.textContent='Nghe thử';
         async function previewModel(provider){
-            stopTest();if(enabled||active){statusLine.textContent='Tắt TTS trước khi nghe thử';return;}
-            if(!provider){statusLine.textContent='Chưa chọn model TTS';return;}const name=provider.modelName||provider.name;stopButton.hidden=false;if(provider.type==='speech'){startSystemVoicePreview(provider,ttsTestText(),message=>{statusLine.textContent=name+' · '+message;if(!message.startsWith('Đang'))stopButton.hidden=true;},voiceLanguage(),true);return;}
+            stopTest();$('wvServiceManager')?.stopTests?.();
+            if(!provider){statusLine.textContent='Chưa chọn model TTS';return;}let name=ttsVoiceLabel(provider);try{prepareTtsPreview();}catch(e){statusLine.textContent=e.message;return;}stopButton.hidden=false;if(provider.type==='speech'){startSystemVoicePreview(provider,ttsTestText(),message=>{statusLine.textContent=name+' · '+message;if(!message.startsWith('Đang'))stopButton.hidden=true;},voiceLanguage(),true,true);return;}
             const ctrl=new AbortController();testCtrl=ctrl;voiceTest.disabled=backupTest.disabled=true;
             try{statusLine.textContent=name+' · Đang tạo audio…';const blob=await ttsProviderAudio(provider,ttsTestText(),ctrl.signal);
                 if(ctrl.signal.aborted||testCtrl!==ctrl)return;testUrl=URL.createObjectURL(blob);const audio=new Audio(testUrl);testAudio=audio;audio.volume=ttsVolume;audio.playbackRate=typeof preferredSpeechRate==='function'?preferredSpeechRate():1;
@@ -1259,7 +1274,7 @@
             androidBridgeVoices(p,controller.signal).then(list=>{catalogs.set(key,{list});}).catch(e=>{catalogs.set(key,{list:[],error:serviceRedact(e.message,p)});}).finally(()=>{pendingCatalogs.delete(key);refreshTtsSettings?.();});
         }
         function updateSettings(){const lang=voiceLanguage();languageNote.textContent='Ngôn ngữ đọc: '+languageName(lang);
-            for(const c of controls){const p=c.get();c.box.hidden=c.button.hidden=!p;if(!p)continue;c.button.textContent='Nghe thử '+(p.modelName||p.name);
+            for(const c of controls){const p=c.get();c.box.hidden=c.button.hidden=!p;if(!p)continue;c.button.textContent='Nghe thử '+ttsVoiceLabel(p);
                 const native=['edge','speech','android'].includes(p.type),customStyle=['openai','gemini','http'].includes(p.type);
                 c.caption.hidden=c.choice.hidden=!native;c.reload.hidden=p.type!=='android';c.styleLabel.hidden=c.style.hidden=!customStyle;
                 let list=[],note='';
@@ -1496,7 +1511,7 @@
             if(epoch!==audioEpoch||ctrl.signal.aborted)return;
             if(blob.size>cacheLimit())throw Error('Audio too large');
             while((audioBytes+blob.size>cacheLimit()||audioCache.size>=1000)&&audioCache.size){const old=audioCache.keys().next().value;audioBytes-=audioCache.get(old).blob.size;audioCache.delete(old);}
-            audioCache.set(k,{blob,duration,end:c.end,media:videoKey(),played:false,provider:p.name,modelName:p.modelName||p.name});audioBytes+=blob.size;audioGenerated++;audioLatency+=performance.now()-start;audioDuration+=duration;audioFailures.delete(k);lastAudioError='';if(!selectedProvider)edgeConsecutiveErrors=0;nextAudio=0;
+            audioCache.set(k,{blob,duration,end:c.end,media:videoKey(),played:false,provider:p.name,modelName:p.displayName||p.modelName||p.name,voiceLabel:typeof ttsVoiceLabel==='function'?ttsVoiceLabel(p):p.voice||''});audioBytes+=blob.size;audioGenerated++;audioLatency+=performance.now()-start;audioDuration+=duration;audioFailures.delete(k);lastAudioError='';if(!selectedProvider)edgeConsecutiveErrors=0;nextAudio=0;
         }catch(e){if(epoch===audioEpoch&&(!ctrl.signal.aborted||timedOut)&&(e?.name!=='AbortError'||timedOut)){
             if(e?.code==='SERVICE_COOLDOWN')return;
             lastAudioError=serviceRedact(e.message||String(e),selectedProvider||{});audioErrors++;
@@ -1959,11 +1974,11 @@
     const events={
         volumechange:onVideoVolumeChange,
         timeupdate:()=>{renderVideoControls();wake();},
-        durationchange:()=>{renderVideoControls();wake();},loadedmetadata:()=>{renderVideoControls();wake();},play:()=>{if(typeof stopBufferPreview==='function')stopBufferPreview();renderVideoControls();wake();},ratechange:onVideoRateChange,
+        durationchange:()=>{renderVideoControls();wake();},loadedmetadata:()=>{renderVideoControls();wake();},play:()=>{if(typeof stopVoicePreviews==='function')stopVoicePreviews();else if(typeof stopBufferPreview==='function')stopBufferPreview();if(typeof $==='function')$('wvServiceManager')?.stopTests?.();renderVideoControls();wake();},ratechange:onVideoRateChange,
         pause:()=>{renderVideoControls();syncPauseSpeech();if(utterance)synth.pause();if(audioPlayer)audioPlayer.pause();wake();},
         playing:()=>{buffering=false;hold=null;syncResumeSpeech();if(utterance)synth.resume();if(audioPlayer){const p=audioPlayer;p.play().catch(e=>{if(e?.name==='AbortError'&&(video?.paused||buffering))return;if(audioPlayer===p){stop(false);errors++;}});}wake();},
         waiting:()=>{buffering=true;syncPauseSpeech();if(utterance)synth.pause();if(audioPlayer)audioPlayer.pause();wake();},
-        seeking:()=>{syncStartSeek();if(typeof runtimeMediaSeeked==='function')runtimeMediaSeeked();invalidateTranslation();stop(false);reposition();wake();},
+        seeking:()=>{if(typeof stopVoicePreviews==='function')stopVoicePreviews();if(typeof $==='function')$('wvServiceManager')?.stopTests?.();syncStartSeek();if(typeof runtimeMediaSeeked==='function')runtimeMediaSeeked();invalidateTranslation();stop(false);reposition();wake();},
         seeked:()=>{buffering=false;syncStartSeek();reposition();syncEndSeek();wake();},
         ended:()=>{stop(false);renderVideoControls();wake();}
     };
@@ -1974,7 +1989,7 @@
             const select=$(id);if(!select)continue;let selected=select.value;
             if(initial)try{selected=localStorage.getItem('bili-ai-'+id)||selected;}catch{}
             if(selected==='vp')selected='stv';
-            select.replaceChildren(...(id==='fallbackProvider'?[new Option('Không dùng','')]:[]),...models.map(p=>new Option(p.modelName||p.name,p.id)));
+            select.replaceChildren(...(id==='fallbackProvider'?[new Option('Không dùng','')]:[]),...models.map(p=>new Option(p.displayName||p.modelName||p.name,p.id)));
             if(!models.length)select.add(new Option('Chưa có model dịch',''));
             select.value=id==='fallbackProvider'&&!$('fallbackEnabled').checked?'':models.some(p=>p.id===selected)?selected:id==='fallbackProvider'?'':models[0]?.id||'';
             select.disabled=!models.length;
@@ -2125,7 +2140,7 @@
             list.replaceChildren();const records=serviceRecords();if(selectedService&&!records.some(s=>s.id===selectedService))selectedService='';add.hidden=!!selectedService;intro.hidden=!!selectedService;for(const service of records.filter(s=>!selectedService||s.id===selectedService)){
                 const card=make('div','','wvServiceCard'),title=make('div','','wvServiceTitle'),name=make('button',service.name+(selectedService?'':' · '+service.models.length+' model'),'wvProviderLink'),edit=make('button','Sửa'),del=make('button','Xóa');name.type='button';name.onclick=()=>{if(selectedService)openService(service);else{selectedService=service.id;render();notifyForms(true);}};title.append(name);if(selectedService)title.append(actionMenu(service.name,edit,del));card.append(title);if(!selectedService){list.append(card);continue;}
                 edit.onclick=()=>openService(service);del.onclick=()=>{if(!confirm('Xóa dịch vụ '+service.name+' và '+service.models.length+' model?'))return;try{closeForms();saveServiceRecords(serviceRecords().filter(x=>x.id!==service.id));statusLine.textContent='Đã xóa dịch vụ';}catch(e){statusLine.textContent=e.message;}};
-                for(const model of service.models){const row=make('div','','wvModelRow'),label=make('button',model.name,'wvProviderLink');label.type='button';label.onclick=()=>openModel(service,model);label.append(make('small',(model.kind==='tts'?'TTS':'Dịch thuật')+(model.model?' · '+model.model:'')));const editModel=make('button','Sửa'),deleteModel=make('button','Xóa');editModel.onclick=()=>openModel(service,model);deleteModel.onclick=()=>{if(!confirm('Xóa model '+model.name+(['engine','ttsFallbackProvider','primaryProvider','fallbackProvider'].some(id=>$(id)?.value===model.id)?' (đang được chọn)':'')+'?'))return;try{closeForms();saveServiceRecords(serviceRecords().map(x=>x.id===service.id?{...x,models:x.models.filter(m=>m.id!==model.id),revision:nextServiceRevision()}:x));statusLine.textContent='Đã xóa model';}catch(e){statusLine.textContent=e.message;}};row.append(label,actionMenu(model.name,editModel,deleteModel));card.append(row);}
+                for(const model of service.models){const row=make('div','','wvModelRow'),label=make('button',serviceModelLabel(service,model),'wvProviderLink');label.type='button';label.onclick=()=>openModel(service,model);label.append(make('small',(model.kind==='tts'?'TTS':'Dịch thuật')+(model.model?' · '+model.model:'')));const editModel=make('button','Sửa'),deleteModel=make('button','Xóa');editModel.onclick=()=>openModel(service,model);deleteModel.onclick=()=>{if(!confirm('Xóa model '+model.name+(['engine','ttsFallbackProvider','primaryProvider','fallbackProvider'].some(id=>$(id)?.value===model.id)?' (đang được chọn)':'')+'?'))return;try{closeForms();saveServiceRecords(serviceRecords().map(x=>x.id===service.id?{...x,models:x.models.filter(m=>m.id!==model.id),revision:nextServiceRevision()}:x));statusLine.textContent='Đã xóa model';}catch(e){statusLine.textContent=e.message;}};row.append(label,actionMenu(model.name,editModel,deleteModel));card.append(row);}
                 const addModel=make('button','+ Thêm model');addModel.onclick=()=>openModel(service);card.append(addModel);list.append(card);
             }
             if(!services.length)list.append(make('small','Chưa có dịch vụ. Thêm dịch vụ để cấu hình dịch thuật hoặc TTS.'));
@@ -2141,11 +2156,11 @@
         $('ttsToggle').addEventListener('click',stopTests);window.addEventListener('pagehide',stopTests);
         testButton.onclick=async()=>{
             stopTests();let provider,controller;
-            try{({provider}=modelDraft());if(!modelFields.testText.value.trim())throw Error('Nhập nội dung thử');if(provider.kind==='tts'&&(enabled||active))throw Error('Tắt TTS trước khi nghe thử');controller=new AbortController();testController=controller;testButton.disabled=true;statusLine.textContent='Đang kiểm tra cấu hình trong form…';diagnostics.textContent=['edge','speech','android'].includes(provider.type)?'':JSON.stringify(serviceRequestPreview(provider,provider.kind,modelFields.testText.value),null,2);
-                if(provider.type==='speech'){const sample=modelFields.testText.value;startSystemVoicePreview(provider,sample,message=>{if(testController===controller){statusLine.textContent=message;if(!message.startsWith('Đang'))stopTests();}},sample.trim()==='Xin chào, đây là giọng đọc thử.'?'vi':voiceLanguage());return;}
+            try{({provider}=modelDraft());if(!modelFields.testText.value.trim())throw Error('Nhập nội dung thử');if(provider.kind==='tts'){stopVoicePreviews();prepareTtsPreview();}controller=new AbortController();testController=controller;testButton.disabled=true;statusLine.textContent='Đang kiểm tra cấu hình trong form…';diagnostics.textContent=['edge','speech','android'].includes(provider.type)?'':JSON.stringify(serviceRequestPreview(provider,provider.kind,modelFields.testText.value),null,2);
+                if(provider.type==='speech'){const sample=modelFields.testText.value;startSystemVoicePreview(provider,sample,message=>{if(testController===controller){statusLine.textContent=message;if(!message.startsWith('Đang'))stopTests();}},sample.trim()==='Xin chào, đây là giọng đọc thử.'?'vi':voiceLanguage(),true,true);return;}
                 if(provider.kind==='tts'){
                     const blob=await ttsProviderAudio(provider,modelFields.testText.value,controller.signal);if(controller.signal.aborted||testController!==controller)return;
-                    testUrl=URL.createObjectURL(blob);const audio=new Audio(testUrl);testAudio=audio;audio.volume=typeof ttsVolume==='number'?ttsVolume:1;
+                    testUrl=URL.createObjectURL(blob);const audio=new Audio(testUrl);testAudio=audio;audio.volume=typeof ttsVolume==='number'?ttsVolume:1;audio.playbackRate=preferredSpeechRate();
                     audio.onended=()=>{if(testController!==controller||testAudio!==audio||controller.signal.aborted)return;stopTests();statusLine.textContent='Nghe thử hoàn tất';};
                     audio.onerror=()=>{if(testController!==controller||testAudio!==audio||controller.signal.aborted)return;stopTests();statusLine.textContent='Không phát được audio; kiểm tra định dạng hoặc parser';};
                     await audio.play();if(controller.signal.aborted||testController!==controller||testAudio!==audio)return;statusLine.textContent='API trả audio · đang nghe thử';
@@ -2276,7 +2291,7 @@
 
         const selectNames={sourceLanguage:'Ngôn ngữ nguồn',targetLanguage:'Dịch sang',videoRate:'Tốc độ mặc định',contextPrev:'Câu trước',contextNext:'Câu sau',tracks:'Phụ đề',engine:'Model chính',ttsFallbackProvider:'Model dự phòng',edgeVoice:'Giọng Edge (tự động)',voices:'Giọng Web Speech (tự động)',primaryProvider:'Model chính',fallbackProvider:'Model dự phòng',subFont:'Font',subWeight:'Kiểu chữ',subMode:'Ngôn ngữ phụ đề',contextStyle:'Phong cách dịch'};
         for(const [id,name] of Object.entries(selectNames)){const el=$(id);if(!el||!el.closest('.wvPage'))continue;const container=make('div'),lab=el.closest('label');if(lab&&lab.contains(el)&&lab.querySelectorAll('input,select,textarea').length===1){lab.replaceChildren(el,container);lab.classList.add('wvSelectLabel');}else el.after(container);const l=row(container,name,null,()=>showChoice(el,name));l.b.classList.add('wvChoiceLink');if(id==='tracks')l.b.classList.add('wvTrackChoice');el.classList.add('wvChoiceSource');links.push({el,container,...l});}
-        function ttsMenuVoiceLabel(){const p=ttsPrimary();return p?.modelName||p?.name||'Chưa chọn model TTS';}
+        function ttsMenuVoiceLabel(){return ttsVoiceLabel(ttsPrimary());}
         function status(id){switch(id){
             case 'source':{const t=tracks[$('tracks').selectedIndex];return t?languageName(trackLanguage(t)):'Chưa có';}
             case 'translate':return $('translate').checked?languageName(targetLanguage()):'Tắt';
@@ -2392,10 +2407,10 @@
         }
         bufferPreviewStopper=stopPreview;
         function playPreview(c,button){
-            if(!video||document.hidden||(enabled&&!video.paused)){write(notice,'Tạm dừng video hoặc tắt TTS để nghe thử.');return;}
+            if(!video||document.hidden)return;
             const state=cacheCueState(c);if(!state.audio){write(notice,'Audio không còn trong cache.');return;}
             if(lastPreviewKey===state.key){stopPreview();return;}
-            stopVoicePreviews();$('wvServiceManager')?.stopTests?.();
+            stopVoicePreviews();$('wvServiceManager')?.stopTests?.();try{prepareTtsPreview();}catch(e){write(notice,e.message);return;}
             previewUrl=URL.createObjectURL(state.audio.blob);const p=new Audio(previewUrl);previewAudio=p;p.playbackRate=preferredSpeechRate();lastPreviewKey=state.key;previewButton=button;p.volume=ttsVolume;
             button.textContent='■ Dừng';write(notice,'Đang nghe audio cache · '+state.audio.duration.toFixed(1)+'s');
             const finish=message=>{if(previewAudio!==p)return;stopPreview();write(notice,message);};
@@ -2428,7 +2443,7 @@
             for(const {c,s,i} of data.slice(previewPage*10,previewPage*10+10)){
                 const item=make('div','wvPreviewItem'),head=make('div','wvCacheLine'),status=make('span','',s.audio?'Audio '+s.audio.duration.toFixed(1)+'s':s.translated?'Đã dịch':$('translate').checked?'Chưa dịch':'Câu gốc');head.append(make('span','','#'+(i+1)+' · '+fmt(c.start)+' – '+fmt(c.end)),status);item.append(head);
                 if(mode.value!=='audio')item.append(make('small','',c.text));item.append(make('p','',mode.value==='audio'?(s.text||'Chưa có bản dịch'):(s.translated||($('translate').checked?'Chưa có bản dịch':c.text))));if(mode.value==='both'&&s.audio&&s.text!==s.translated&&s.translated)item.append(make('small','','Audio đọc: '+s.text));
-                if(mode.value!=='translation'){if(s.audio){const btn=make('button','',lastPreviewKey===s.key?'■ Dừng':'▶ Nghe');btn.type='button';btn.disabled=enabled&&!video?.paused;btn.onclick=()=>playPreview(c,btn);if(lastPreviewKey===s.key)previewButton=btn;item.append(btn,make('small','',s.audio.modelName||s.audio.provider||'Audio cache'));}else item.append(make('small','',edgeEnabled()?'Chưa có audio':'Web Speech không lưu audio'));}
+                if(mode.value!=='translation'){if(s.audio){const btn=make('button','',lastPreviewKey===s.key?'■ Dừng':'▶ Nghe');btn.type='button';btn.disabled=!video;btn.onclick=()=>playPreview(c,btn);if(lastPreviewKey===s.key)previewButton=btn;item.append(btn,make('small','',s.audio.voiceLabel||s.audio.modelName||s.audio.provider||'Audio cache'));}else item.append(make('small','',edgeEnabled()?'Chưa có audio':'Web Speech không lưu audio'));}
                 list.append(item);
             }
             if(!data.length)list.append(make('small','','Không có cue phù hợp tại vị trí này.'));
@@ -2460,7 +2475,7 @@
         const v=siteAdapter.selectVideo();if(v===video)return;
         restoreNativeCaptions();
         if(video)Object.entries(events).forEach(([k,f])=>video.removeEventListener(k,f));
-        stop(false);last=-1;video=v;buffering=false;reposition();
+        stopVoicePreviews();$('wvServiceManager')?.stopTests?.();stop(false);last=-1;video=v;buffering=false;reposition();
         if(overlay)overlay.remove();overlay=null;
         if(!v){renderVideoControls();renderVolumes();onSubtitleVideoChanged();return;}
         if(preferredRate!==null)v.playbackRate=preferredRate;
