@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web Voice-over Translator (Preview)
 // @namespace    https://github.com/nmd29io/web-voiceover-translator
-// @version      0.1.61
+// @version      0.1.62
 // @author       nmd29io
 // @description  Subtitle translation and synchronized voice-over for web videos.
 // @homepageURL  https://github.com/nmd29io/web-voiceover-translator-release
@@ -36,7 +36,7 @@
 
 (function () {
     'use strict';
-    const VERSION = '0.1.61';
+    const VERSION = '0.1.62';
 
     // With @grant, the script runs in an isolated sandbox.
     // Use unsafeWindow to access page data and hook fetch/XHR.
@@ -579,7 +579,8 @@
             if(method&&!['GET','POST','PUT','PATCH','DELETE'].includes(method))throw Error('HTTP method không được hỗ trợ');
             if(responseType&&!['auto','json','text','binary','base64','url','pcm','srt','vtt'].includes(responseType))throw Error('Kiểu phản hồi không hợp lệ');
             const bodyType=entry.bodyType||'';if(bodyType&&!['multipart','binary','json'].includes(bodyType))throw Error('bodyType không hợp lệ');
-            requests[kind]={path,method,...(bodyType?{bodyType}:{}),template:serviceRegistryJson(entry.template,'JSON Body'),responseType,responsePath:String(entry.responsePath||'').trim(),timeUnit};
+            const cueFields=entry.cueFields;if(cueFields!==undefined&&(!cueFields||typeof cueFields!=='object'||Array.isArray(cueFields)||Object.keys(cueFields).length!==3||!['start','end','text'].every(k=>typeof cueFields[k]==='string'&&/^[A-Za-z_][A-Za-z0-9_-]*$/.test(cueFields[k])&&!['__proto__','constructor','prototype'].includes(cueFields[k]))))throw Error('cueFields cần start, end, text là tên trường hợp lệ');
+            requests[kind]={...(cueFields?{cueFields:{start:cueFields.start,end:cueFields.end,text:cueFields.text}}:{}),path,method,...(bodyType?{bodyType}:{}),template:serviceRegistryJson(entry.template,'JSON Body'),responseType,responsePath:String(entry.responsePath||'').trim(),timeUnit};
         }
         return requests;
     }
@@ -734,7 +735,7 @@
             if(m.requests!==undefined){
                 fields(m.requests,[...serviceCapabilities,...serviceAuxiliary],label+' requests');
                 if(!['http','openai','gemini'].includes(type)&&Object.keys(m.requests).length)throw Error(label+': preset này không hỗ trợ request tùy chỉnh');
-                for(const [k,v] of Object.entries(m.requests)){const at=label+'.requests.'+k;fields(v,['path','method','template','responseType','responsePath','timeUnit','bodyType'],at);stringFields(v,['path','method','responseType','responsePath','timeUnit','bodyType'],at);if(v.timeUnit!==undefined&&!['s','ms'].includes(v.timeUnit))throw Error(at+'.timeUnit phải là s hoặc ms');}
+                for(const [k,v] of Object.entries(m.requests)){const at=label+'.requests.'+k;fields(v,['path','method','template','responseType','responsePath','timeUnit','bodyType','cueFields'],at);stringFields(v,['path','method','responseType','responsePath','timeUnit','bodyType'],at);if(v.timeUnit!==undefined&&!['s','ms'].includes(v.timeUnit))throw Error(at+'.timeUnit phải là s hoặc ms');}
             }
             if(m.polling!==undefined){const at=label+'.polling';fields(m.polling,['jobIdPath','statePath','resultPath','doneValues','errorValues','intervalMs','timeoutMs'],at);stringFields(m.polling,['jobIdPath','statePath','resultPath'],at);range(m.polling,'intervalMs',250,30000,at);range(m.polling,'timeoutMs',1000,1800000,at);}
             if(m.format!==undefined&&!['auto','mp3','wav','opus','pcm','aac','flac'].includes(m.format))throw Error(label+': format không hợp lệ');
@@ -778,6 +779,7 @@
         if(preset==='speech')return {name:'Web Speech',type:'speech',models:[{name:'Mặc định',kind:'tts'}]};
         if(preset==='android')return {name:'Android TTS Bridge',type:'android',models:[{name:'Mặc định',kind:'tts'}]};
         if(preset==='stv')return {name:'Sáng Tác Việt',type:'stv',endpoint:'https://sangtacviet.com/index.php?ngmar=trans&langhint=chinese',models:[{name:'Trung → Việt',kind:'translation'}]};
+        if(preset==='index-echo')return {name:'Index Echo',type:'http',endpoint:'https://index-translate.bilibili.com',keyRequired:false,models:[{name:'Index Echo 9B',kind:'asr',model:'9b',requests:{asr:{method:'POST',path:'/api/echo/s2tt',bodyType:'multipart',template:{file:'{{audioFile}}',lang:'zh',model:'{{model}}',src:'zh',with_ts:'1'},responseType:'json',responsePath:'job_id'},status:{method:'GET',path:'/api/echo/result?job_id={{jobId}}',responseType:'json',responsePath:'echo.segs',timeUnit:'s',cueFields:{start:'st',end:'et',text:'zh'}}},polling:{jobIdPath:'job_id',statePath:'status',resultPath:'echo.segs',doneValues:['done'],errorValues:['failed','error'],intervalMs:2000,timeoutMs:300000},limits:{concurrency:2,timeoutMs:120000}}]};
         if(preset==='asr')return {name:'ASR API',type:'openai',endpoint:'https://api.openai.com/v1',keyRequired:true,models:[{name:'Whisper',kind:'asr',model:'whisper-1',requests:{asr:{method:'POST',path:'/v1/audio/transcriptions',bodyType:'multipart',template:{file:'{{audioFile}}',model:'{{model}}',response_format:'verbose_json'},responseType:'json',responsePath:'segments'}},limits:{concurrency:2,timeoutMs:60000}}]};
         if(preset==='subtitle')return {name:'Subtitle API',type:'http',endpoint:'https://api.example.com',models:[{name:'Phụ đề',kind:'subtitle',requests:{subtitle:{method:'GET',path:'/subtitles?url={{videoUrl}}',responseType:'json',responsePath:'data.cues'}}}]};
         if(preset==='http')return {name:'Custom HTTP',type:'http',endpoint:'https://api.example.com',models:[{name:'Model',kind:'translation',template:{text:'{{text}}'},responseType:'json',responsePath:'text'}]};
@@ -1143,7 +1145,7 @@
         return json.voices.filter(v=>v&&typeof v.id==='string'&&typeof v.lang==='string').slice(0,2000);
     }
 
-    function serviceSubtitleCues(data,timeUnit='s'){
+    function serviceSubtitleCues(data,timeUnit='s',cueFields=null){
         let list=data;
         if(typeof list==='string'){
             const raw=list.replace(/^\uFEFF/,'').replace(/\r\n?/g,'\n').trim();
@@ -1155,12 +1157,13 @@
                 const i=lines.findIndex(l=>/^\s*(?:\d+:)?\d{2}:\d{2}[.,]\d{3}\s*-->/.test(l));if(i<0)continue;
                 const m=lines[i].match(/^\s*((?:\d+:)?\d{2}:\d{2}[.,]\d{3})\s*-->\s*((?:\d+:)?\d{2}:\d{2}[.,]\d{3})(?:\s|$)/);if(m)list.push({start:stamp(m[1]),end:stamp(m[2]),text:lines.slice(i+1).join('\n')});
             }
-            timeUnit='s';
+            timeUnit='s';cueFields=null;
         }else if(list&&typeof list==='object'&&!Array.isArray(list))list=list.cues||list.subtitles||list.body;
         if(!Array.isArray(list)||list.length>100000)throw Error('Phụ đề API cần mảng cue hợp lệ');
         const divisor=timeUnit==='ms'?1000:1;
         const cues=list.map((c,id)=>{
-            const a=c?.start??c?.from,b=c?.end??c?.to,t=c?.text??c?.content;
+            const field=k=>c&&Object.hasOwn(c,k)?c[k]:undefined;
+            const a=cueFields?field(cueFields.start):c?.start??c?.from,b=cueFields?field(cueFields.end):c?.end??c?.to,t=cueFields?field(cueFields.text):c?.text??c?.content;
             return {id,start:a==null||a===''?NaN:Number(a)/divisor,end:b==null||b===''?NaN:Number(b)/divisor,text:typeof t==='string'?t.replace(/<[^>]*>/g,'').trim():''};
         }).filter(c=>Number.isFinite(c.start)&&Number.isFinite(c.end)&&c.start>=0&&c.end>c.start&&c.text);
         if(!cues.length)throw Error('API không trả cue phụ đề hợp lệ');
@@ -1976,7 +1979,7 @@
             status('Đang lấy phụ đề qua '+p.displayName+'…');
             const data=await requestServiceData(p,'subtitle',subtitleApiContext(info),ctrl.signal);
             if(!current())return null;
-            const cues=serviceSubtitleCues(data,p.requests.subtitle.timeUnit);
+            const cues=serviceSubtitleCues(data,p.requests.subtitle.timeUnit,p.requests.subtitle.cueFields);
             let hash=2166136261;for(const cue of cues){const value=JSON.stringify([cue.start,cue.end,cue.text]);for(let i=0;i<value.length;i++)hash=Math.imul(hash^value.charCodeAt(i),16777619);}
             const track={uid:'external:'+id,revision:p.revision+':'+(hash>>>0).toString(36),identity:key,externalApi:true,lan:'und',lan_doc:p.displayName,source:'API phụ đề',cues};
             subtitleApiCache={signature,track};return track;
@@ -2090,10 +2093,10 @@
         tag(0,'RIFF');d.setUint32(4,bytes.byteLength-8,true);tag(8,'WAVE');tag(12,'fmt ');d.setUint32(16,16,true);d.setUint16(20,1,true);d.setUint16(22,1,true);d.setUint32(24,16000,true);d.setUint32(28,32000,true);d.setUint16(32,2,true);d.setUint16(34,16,true);tag(36,'data');d.setUint32(40,pcm.length*2,true);
         for(let i=0;i<pcm.length;i++){const x=Math.max(-1,Math.min(1,pcm[i]||0));d.setInt16(44+2*i,x<0?x*32768:x*32767,true);}return new Blob([bytes],{type:'audio/wav'});
     }
-    function asrTimestampCues(data,from,to,timeUnit='s'){
+    function asrTimestampCues(data,from,to,timeUnit='s',cueFields=null){
         if(Array.isArray(data)&&!data.length)return [];
         const duration=(to-from)/16000,offset=from/16000;
-        return serviceSubtitleCues(data,timeUnit).map(c=>({...c,start:offset+Math.min(duration,c.start),end:offset+Math.min(duration,c.end)})).filter(c=>c.end>c.start);
+        return serviceSubtitleCues(data,timeUnit,cueFields).map(c=>({...c,start:offset+Math.min(duration,c.start),end:offset+Math.min(duration,c.end)})).filter(c=>c.end>c.start);
     }
     async function asrAudioContext(p,blob,signal,filename){
         asrCheck(signal);if(!blob?.size||blob.size>64*1024*1024)throw Error('Audio rỗng hoặc vượt 64 MiB');
@@ -2103,7 +2106,7 @@
     }
     async function asrRequestSegment(p,blob,from,to,signal,report){
         const context=await asrAudioContext(p,blob,signal);
-        const result=await requestAsrResult(p,context,signal,report);asrCheck(signal);return asrTimestampCues(result,from,to,p.polling?p.requests?.status?.timeUnit:p.requests?.asr?.timeUnit);
+        const result=await requestAsrResult(p,context,signal,report);asrCheck(signal);const spec=p.polling?p.requests?.status:p.requests?.asr;return asrTimestampCues(result,from,to,spec?.timeUnit,spec?.cueFields);
     }
     // VAD only selects boundaries: never discard audio or compress its timeline.
     const asrVadVersion='silero-v5-ort-1.20.1-boundary-v1';
@@ -2661,7 +2664,7 @@
         wrap.append(list,form,statusLine);$('fallbackProvider').closest('label').after(wrap);
         const style=make('style');style.textContent='.wvServiceManager{min-width:0}.wvServiceManager [hidden]{display:none!important}.wvConfigRow{display:flex;align-items:center;gap:6px;margin:4px 0}.wvConfigRow select{flex:1;min-width:0;width:0!important}.wvConfigRow>button:first-child{flex:1;text-align:left;min-width:0;white-space:normal;overflow-wrap:anywhere}.wvConfigRow small{display:block;font-weight:normal;color:#aab1bc}.wvConfigForm label{display:block!important;margin:6px 0}.wvConfigForm textarea,.wvConfigForm select,.wvConfigForm input:not([type=checkbox]){box-sizing:border-box;max-width:none!important;width:100%!important}.wvConfigText{font:12px/1.45 monospace!important;min-height:180px!important;height:40vh;max-height:52vh!important;resize:vertical;white-space:pre-wrap;overflow-wrap:anywhere;overflow:auto;tab-size:2;overscroll-behavior:auto;touch-action:pan-y}@media(pointer:coarse){.wvConfigText{font-size:16px!important;resize:none}}.wvConfigKeys{min-height:38px!important;max-height:90px!important;resize:vertical}.wvServiceStatus,.wvConfigResult{white-space:pre-wrap;overflow-wrap:anywhere}.wvConfigResult{font:11px/1.4 monospace;max-height:160px;overflow:auto}.wvServiceActions{display:flex;flex-wrap:wrap;gap:4px}.wvConfigForm details{margin:6px 0}';root.append(style);
         const add=make('button','+ Thêm dịch vụ'),preset=make('select');preset.setAttribute('aria-label','Mẫu config');
-        const presetNames=[['openai','OpenAI-compatible'],['gemini','Gemini 3.8 TTS'],['http','Custom HTTP'],['subtitle','Subtitle API'],['asr','ASR API'],['android','Android Bridge'],['edge','Edge TTS'],['speech','Web Speech'],['stv','Sáng Tác Việt']];
+        const presetNames=[['openai','OpenAI-compatible'],['gemini','Gemini 3.8 TTS'],['http','Custom HTTP'],['subtitle','Subtitle API'],['asr','ASR API'],['index-echo','Index Echo 9B (ASR)'],['android','Android Bridge'],['edge','Edge TTS'],['speech','Web Speech'],['stv','Sáng Tác Việt']];
         preset.replaceChildren(...presetNames.map(([v,n])=>new Option(n,v)));
         const label=(text,el)=>{const l=make('label',text);l.append(el);return l;};
         const presetRow=make('div','','wvConfigRow');presetRow.append(preset,add);
@@ -2670,7 +2673,7 @@
         const keysLabel=label('API keys / token',keys),reveal=make('button','Sửa API key / token');reveal.type='button';const revealLabel=make('div');revealLabel.append(reveal);
         keysLabel.hidden=true;reveal.onclick=()=>{keysLabel.hidden=!keysLabel.hidden;keys.style.webkitTextSecurity='none';reveal.textContent=keysLabel.hidden?'Sửa API key / token':'Ẩn API key / token';};
         const tools=make('div','','wvServiceActions'),format=make('button','Định dạng'),copy=make('button','Sao chép config'),validate=make('button','Kiểm tra JSON');tools.append(format,copy,validate);
-        const help=make('details');help.append(make('summary','Hướng dẫn config'),make('small','preset: openai / gemini / http / android / stv / edge / speech. kind: translation / tts / subtitle / image / asr / ocr. Model có thể có capabilities. requests chứa từng tác vụ (translation, tts, subtitle, image, asr, voices, models, status); path cùng host, method, template, responseType, responsePath, timeUnit. limits: rpm, tpm, concurrency, timeoutMs. Giữ id hiện có để giữ lựa chọn và giọng đã lưu; bỏ id khi thêm model mới. ASR: requests.asr hỗ trợ bodyType multipart, binary hoặc json; timestamp bắt buộc khi chạy video; kiểm thử trả JSON thô, kể cả job_id. OCR chưa có runtime. ASR job: thêm requests.status và polling {jobIdPath,statePath,resultPath,doneValues,errorValues,intervalMs,timeoutMs}. Status kiểm tra thủ công bằng job ID; ASR tự polling khi cấu hình đủ. JSON không chứa API keys; header/body tùy chỉnh vẫn có thể chứa bí mật.'));
+        const help=make('details');help.append(make('summary','Hướng dẫn config'),make('small','preset: openai / gemini / http / android / stv / edge / speech. kind: translation / tts / subtitle / image / asr / ocr. Model có thể có capabilities. requests chứa từng tác vụ (translation, tts, subtitle, image, asr, voices, models, status); path cùng host, method, template, responseType, responsePath, timeUnit, cueFields {start,end,text} để ánh xạ tên trường timestamp/lời thoại. limits: rpm, tpm, concurrency, timeoutMs. Giữ id hiện có để giữ lựa chọn và giọng đã lưu; bỏ id khi thêm model mới. ASR: requests.asr hỗ trợ bodyType multipart, binary hoặc json; timestamp bắt buộc khi chạy video; kiểm thử trả JSON thô, kể cả job_id. OCR chưa có runtime. ASR job: thêm requests.status và polling {jobIdPath,statePath,resultPath,doneValues,errorValues,intervalMs,timeoutMs}. Status kiểm tra thủ công bằng job ID; ASR tự polling khi cấu hình đủ. JSON không chứa API keys; header/body tùy chỉnh vẫn có thể chứa bí mật.'));
         const test=make('details');test.append(make('summary','Kiểm tra request / nghe thử'));
         const refresh=make('button','Đọc config'),operation=make('select'),sample=make('textarea');sample.rows=2;sample.placeholder='Văn bản / URL video / URL ảnh / job ID';operation.setAttribute('aria-label','Tác vụ thử');
         const audioMode=make('select'),audioFile=make('input');audioMode.setAttribute('aria-label','Nguồn audio thử');audioMode.add(new Option('URL audio','url'));audioMode.add(new Option('File audio','file'));audioFile.type='file';audioFile.accept='audio/*,.mp3,.wav,.m4a,.aac,.ogg,.opus,.flac,.webm';audioFile.setAttribute('aria-label','Chọn file audio');
