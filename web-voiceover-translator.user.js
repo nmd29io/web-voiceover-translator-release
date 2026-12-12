@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web Voice-over Translator (Preview)
 // @namespace    https://github.com/nmd29io/web-voiceover-translator
-// @version      0.1.35
+// @version      0.1.36
 // @author       nmd29io
 // @description  Subtitle translation and synchronized voice-over for web videos.
 // @homepageURL  https://github.com/nmd29io/web-voiceover-translator-release
@@ -36,7 +36,7 @@
 
 (function () {
     'use strict';
-    const VERSION = '0.1.35';
+    const VERSION = '0.1.36';
 
     // With @grant, the script runs in an isolated sandbox.
     // Use unsafeWindow to access page data and hook fetch/XHR.
@@ -987,9 +987,9 @@
         },options);
     }
 
-    const bufferDefaults={bufferMax:60,batchMax:15,audioMB:64};
-    const bufferConfig={...bufferDefaults,translationParallel:2,audioParallel:5};
-    function normalizeBuffer(){bufferConfig.batchMax=clamp(Math.round(bufferConfig.batchMax),1,15);bufferConfig.bufferMax=clamp(Math.round(bufferConfig.bufferMax),bufferConfig.batchMax,600);bufferConfig.audioMB=clamp(Math.round(bufferConfig.audioMB),32,256);}
+    const bufferDefaults={bufferMax:60,batchMax:15,audioMB:64,audioParallel:5};
+    const bufferConfig={...bufferDefaults,translationParallel:2};
+    function normalizeBuffer(){bufferConfig.batchMax=clamp(Math.round(bufferConfig.batchMax),1,15);bufferConfig.bufferMax=clamp(Math.round(bufferConfig.bufferMax),bufferConfig.batchMax,600);bufferConfig.audioMB=clamp(Math.round(bufferConfig.audioMB),32,256);bufferConfig.audioParallel=clamp(Math.round(bufferConfig.audioParallel),1,16);}
     try{const saved=JSON.parse(localStorage.getItem('bili-ai-buffer-unified')||'{}');for(const k of Object.keys(bufferDefaults))if(Number.isFinite(saved[k]))bufferConfig[k]=saved[k];}catch{}
     normalizeBuffer();
     const refillThreshold=()=>bufferConfig.bufferMax-bufferConfig.batchMax;
@@ -1120,12 +1120,28 @@
     }
 
     // Models are supplied by the shared Service registry; old IDs survive migration.
-    const ttsProvider=id=>{const p=serviceProviderFor(id);return p?.kind==='tts'?p:null;};
+    let ttsPreferences={};try{ttsPreferences=JSON.parse(localStorage.getItem('wv-tts-preferences')||'{}')||{};}catch{}
+    const ttsPreferenceKey=(id,lang=voiceLanguage())=>JSON.stringify([id,lang]);
+    const ttsPreference=(id,lang=voiceLanguage())=>ttsPreferences[ttsPreferenceKey(id,lang)]||{};
+    function setTtsPreference(id,patch){const key=ttsPreferenceKey(id);ttsPreferences[key]={...ttsPreferences[key],...patch};try{localStorage.setItem('wv-tts-preferences',JSON.stringify(ttsPreferences));}catch{}}
+    function ttsLanguageMatch(value,lang){const code=String(value||'').replace(/_/g,'-').toLowerCase(),wanted=String(lang).toLowerCase();return code===wanted||code.startsWith(wanted+'-')||(wanted==='zh-hant'&&/^zh-(tw|hk|mo)/.test(code));}
+    function ttsEffectiveProvider(p){
+        if(!p||p.kind!=='tts')return null;
+        const lang=voiceLanguage(),pref=ttsPreference(p.id,lang);let voice=p.voice||'';
+        if(p.type==='edge'&&!edgeVoiceCatalog[lang]?.includes(voice))voice=edgeVoiceCatalog[lang]?.includes($('edgeVoice').value)?$('edgeVoice').value:edgeVoiceCatalog[lang]?.[0]||'';
+        if(p.type==='speech'&&voice!=='default'){const match=Array.from(synth?.getVoices?.()||voices).find(v=>v.voiceURI===voice&&ttsLanguageMatch(v.lang,lang));if(!match)voice=$('voices').value||'default';}
+        if(p.type==='android'&&voice!=='default'&&/^[a-z]{2,3}[-_]/i.test(voice)&&!ttsLanguageMatch(voice,lang))voice='';
+        if(Object.prototype.hasOwnProperty.call(pref,'voice'))voice=pref.voice;
+        if(p.type==='edge'&&!voice)voice=edgeVoiceCatalog[lang]?.[0]||'';
+        if(p.type==='speech'&&!voice)voice='default';
+        return {...p,voice,prompts:{...p.prompts,...(typeof pref.style==='string'?{tts:pref.style}:{})}};
+    }
+    const ttsProvider=id=>ttsEffectiveProvider(serviceProviderFor(id));
     const ttsPrimary=()=>ttsProvider($?.('engine')?.value);
     const ttsFallback=()=>{const p=$?.('speechFallback')?.checked?ttsProvider($?.('ttsFallbackProvider')?.value):null;return p&&p.id!==ttsPrimary()?.id?p:null;};
     const ttsIsAudio=p=>!!p&&p.type!=='speech';
     const currentTts=()=>{const p=ttsPrimary();return p&&!['speech','edge'].includes(p.type)?p:null;};
-    function ttsVoiceId(p){return p?.type==='speech'&&p.voice==='default'?'':p?.voice||(p?.type==='edge'?$('edgeVoice').value:$('voices').value);}
+    function ttsVoiceId(p){return p?.type==='speech'&&p.voice==='default'?'':p?.voice||(p?.type==='edge'?$('edgeVoice').value:p?.type==='speech'?$('voices').value:'');}
     const speechWorkingVoices=new Map();
     const speechLocale=lang=>({vi:'vi-VN',zh:'zh-CN',en:'en-US'}[lang]||lang);
     function ttsSystemVoice(p){const available=Array.from(synth?.getVoices?.()||voices);const saved=!p?.voice?speechWorkingVoices.get(voiceLanguage()):undefined;return available.find(v=>v.voiceURI===saved)||available.find(v=>v.voiceURI===ttsVoiceId(p));}
@@ -1141,9 +1157,9 @@
     function customTtsAudio(p,text,signal){return requestServiceAudio(p,text,signal);}
     const edgeVoiceCatalog={vi:['vi-VN-HoaiMyNeural','vi-VN-NamMinhNeural'],en:['en-US-JennyNeural','en-US-GuyNeural'],zh:['zh-CN-XiaoxiaoNeural','zh-CN-YunxiNeural'],'zh-Hant':['zh-TW-HsiaoChenNeural','zh-TW-YunJheNeural'],ja:['ja-JP-NanamiNeural','ja-JP-KeitaNeural'],ko:['ko-KR-SunHiNeural','ko-KR-InJoonNeural'],th:['th-TH-PremwadeeNeural','th-TH-NiwatNeural'],id:['id-ID-GadisNeural','id-ID-ArdiNeural'],fr:['fr-FR-DeniseNeural','fr-FR-HenriNeural'],de:['de-DE-KatjaNeural','de-DE-ConradNeural'],es:['es-ES-ElviraNeural','es-ES-AlvaroNeural'],pt:['pt-BR-FranciscaNeural','pt-BR-AntonioNeural'],ru:['ru-RU-SvetlanaNeural','ru-RU-DmitryNeural'],ar:['ar-SA-ZariyahNeural','ar-SA-HamedNeural'],hi:['hi-IN-SwaraNeural','hi-IN-MadhurNeural'],it:['it-IT-ElsaNeural','it-IT-DiegoNeural'],tr:['tr-TR-EmelNeural','tr-TR-AhmetNeural']};
     function refreshEdgeVoices(){const lang=voiceLanguage(),sel=$('edgeVoice'),list=edgeVoiceCatalog[lang]||[];if(sel.dataset.language===lang)return;let saved;try{saved=localStorage.getItem('wv-edge-voice-'+lang)||(lang==='vi'?localStorage.getItem('bili-ai-edgeVoice'):null);}catch{}sel.replaceChildren(...list.map(v=>new Option(v.replace(/Neural$/,'').split('-').pop()+' · '+languageName(lang),v)));sel.dataset.language=lang;sel.value=list.includes(saved)?saved:list[0]||'';}
-    function refreshTtsVoiceUI(){refreshEdgeVoices();const p=ttsPrimary(),backup=ttsFallback(),edge=[p,backup].some(x=>x?.type==='edge'&&!x.voice),speech=[p,backup].some(x=>x?.type==='speech'&&!x.voice);$('edgeVoice').hidden=!edge;$('voices').hidden=!speech;const voice=$('customTtsVoice');if(voice){voice.hidden=!p?.voice;voice.textContent=p?.voice?'Giọng: '+p.voice:'';}const fallback=$('ttsFallbackProvider');if(fallback)fallback.hidden=!$('speechFallback').checked;if(p)$('voiceStatus').textContent=p.name+(p.voice?' · '+p.voice:'');else $('voiceStatus').textContent='Chưa chọn provider TTS';}
+    function refreshTtsVoiceUI(){refreshEdgeVoices();const p=ttsPrimary(),backup=ttsFallback(),edge=[p,backup].some(x=>x?.type==='edge'&&!x.voice),speech=[p,backup].some(x=>x?.type==='speech'&&!x.voice);$('edgeVoice').hidden=!edge;$('voices').hidden=!speech;const voice=$('customTtsVoice');if(voice){voice.hidden=!p?.voice;voice.textContent=p?.voice?'Giọng: '+p.voice:'';}const fallback=$('ttsFallbackProvider');if(fallback)fallback.hidden=false;if(p)$('voiceStatus').textContent=p.modelName||p.name;else $('voiceStatus').textContent='Chưa chọn model TTS';refreshTtsSettings?.();}
     function ttsTestText(){return ({vi:'Xin chào, đây là giọng đọc thử.',en:'Hello, this is a voice test.',zh:'你好，这是语音测试。','zh-Hant':'你好，這是語音測試。',ja:'こんにちは、音声テストです。',ko:'안녕하세요. 음성 테스트입니다.',fr:'Bonjour, ceci est un test vocal.',de:'Hallo, dies ist ein Sprachtest.',es:'Hola, esta es una prueba de voz.',th:'สวัสดี นี่คือการทดสอบเสียง',id:'Halo, ini tes suara.',pt:'Olá, este é um teste de voz.',ru:'Здравствуйте, это проверка голоса.',ar:'مرحبا، هذا اختبار صوتي.',hi:'नमस्ते, यह आवाज़ का परीक्षण है。',it:'Ciao, questa è una prova vocale.',tr:'Merhaba, bu bir ses testidir.'})[voiceLanguage()]||'123.';}
-    let systemVoicePreview=null,systemVoiceRetry=null,voicePreviewStopper=null;
+    let systemVoicePreview=null,systemVoiceRetry=null,voicePreviewStopper=null,refreshTtsSettings=null;
     function previewStatus(text){for(const id of ['voiceStatus','ttsTestStatus']){const node=$?.(id);if(node)node.textContent=text;}}
     function stopSystemVoicePreview(){
         if(systemVoiceRetry!==null){clearTimeout(systemVoiceRetry);systemVoiceRetry=null;}
@@ -1154,7 +1170,7 @@
         if(!utterance)try{synth?.cancel();}catch{}
     }
     function stopVoicePreviews(){if(typeof stopBufferPreview==='function')stopBufferPreview();stopSystemVoicePreview();voicePreviewStopper?.();}
-    function startSystemVoicePreview(provider=null,text=ttsTestText(),report=previewStatus,testLanguage=voiceLanguage()){
+    function startSystemVoicePreview(provider=null,text=ttsTestText(),report=previewStatus,testLanguage=voiceLanguage(),strict=false){
         if(enabled||active){report('Tắt TTS trước khi nghe thử');return;}
         stopSystemVoicePreview();
         if(!systemSpeechAvailable()){report('Web Speech không khả dụng');return;}
@@ -1162,16 +1178,16 @@
         const lang=selected?.lang||speechLocale(testLanguage),base=lang.toLowerCase().split('-')[0],candidates=[],seen=new Set(),failures=[];
         function add(voice,locale){const key=JSON.stringify([voice?.voiceURI||'',locale]);if(seen.has(key))return;seen.add(key);candidates.push({voice,locale});}
         add(selected,lang);
-        add(undefined,lang);
+        if(!strict)add(undefined,lang);
         const local=available.find(v=>v.localService&&v.lang?.toLowerCase().split('-')[0]===base&&v.voiceURI!==selected?.voiceURI);
-        if(local)add(local,local.lang);
-        add(undefined,'');
+        if(!strict&&local)add(local,local.lang);
+        if(!strict)add(undefined,'');
         const describe=c=>c.voice?c.voice.name+' · '+c.voice.lang+' · '+(c.voice.localService?'Local':'Online'):(c.locale?'Mặc định · '+c.locale:'Mặc định trình duyệt · không ép ngôn ngữ');
         const recoverable=new Set(['synthesis-failed','synthesis-unavailable','voice-unavailable','language-unavailable','audio-busy','network']);
         function attempt(index){
             if(enabled||active||utterance){stopSystemVoicePreview();return;}
             const c=candidates[index],u=new pageWindow.SpeechSynthesisUtterance(text);let started=false;
-            if(c.voice)u.voice=c.voice;if(c.locale)u.lang=c.locale;u.volume=ttsVolume;
+            if(c.voice)u.voice=c.voice;if(c.locale)u.lang=c.locale;u.volume=ttsVolume;if(typeof preferredSpeechRate==='function')u.rate=preferredSpeechRate();
             systemVoicePreview=u;
             function finish(message){if(systemVoicePreview!==u)return;systemVoicePreview=null;u.onstart=u.onend=u.onerror=null;report(message);}
             function fail(error){
@@ -1198,37 +1214,67 @@
         const voice=make('small');voice.id='customTtsVoice';engine.after(voice);
         const statusLine=make('small');statusLine.id='ttsTestStatus';statusLine.setAttribute('role','status');statusLine.setAttribute('aria-live','polite');voiceTest.after(statusLine);
         let testCtrl=null,testAudio=null,testUrl=null;
-        function stopTest(){stopSystemVoicePreview();testCtrl?.abort();testCtrl=null;if(testAudio){testAudio.onended=testAudio.onerror=null;testAudio.pause();testAudio.removeAttribute('src');testAudio.load();testAudio=null;}if(testUrl){URL.revokeObjectURL(testUrl);testUrl=null;}voiceTest.disabled=false;}
+        function stopTest(){stopSystemVoicePreview();testCtrl?.abort();testCtrl=null;if(testAudio){testAudio.onended=testAudio.onerror=null;testAudio.pause();testAudio.removeAttribute('src');testAudio.load();testAudio=null;}if(testUrl){URL.revokeObjectURL(testUrl);testUrl=null;}voiceTest.disabled=false;if(typeof backupTest!=='undefined')backupTest.disabled=false;if(typeof stopButton!=='undefined')stopButton.hidden=true;}
         voicePreviewStopper=stopTest;
-        const fallback=$('ttsFallbackProvider');
+        const fallback=$('ttsFallbackProvider'),backupTest=make('button','Nghe thử dự phòng');backupTest.type='button';fallback.after(backupTest);const stopButton=make('button','Dừng nghe thử');voiceTest.after(stopButton);stopButton.hidden=true;stopButton.onclick=stopTest;
         function options(initial=false){let selected=engine.value,backup=fallback.value;
             if(initial)try{selected=localStorage.getItem('bili-ai-engine')||selected;backup=localStorage.getItem('bili-ai-ttsFallbackProvider')??(['system','speech'].includes(selected)?'':'system');}catch{}
             if(selected==='speech')selected='system';
-            const models=serviceProviders('tts');engine.replaceChildren(new Option('Chưa chọn',''),...models.map(p=>new Option(p.name,p.id)));
+            const models=serviceProviders('tts');engine.replaceChildren(new Option('Chưa chọn',''),...models.map(p=>new Option(p.modelName||p.name,p.id)));
             engine.value=models.some(p=>p.id===selected)?selected:'';
-            fallback.replaceChildren(new Option('Không chọn',''),...models.filter(p=>p.id!==engine.value).map(p=>new Option(p.name,p.id)));
-            fallback.value=[...fallback.options].some(o=>o.value===backup)?backup:'';
-            fallback.hidden=!$('speechFallback').checked;
+            fallback.replaceChildren(new Option('Không dùng',''),...models.filter(p=>p.id!==engine.value).map(p=>new Option(p.modelName||p.name,p.id)));
+            fallback.value=$('speechFallback').checked&&[...fallback.options].some(o=>o.value===backup)?backup:'';
+            fallback.hidden=false;
         }
         function persist(){try{localStorage.setItem('bili-ai-engine',engine.value);localStorage.setItem('bili-ai-ttsFallbackProvider',fallback.value);}catch{}}
         function routingChanged(){stopTest();options();persist();edgeCooldownUntil=0;cancelAudioJobs();stop();reposition();loadVoices();wake();}
         voiceTest.textContent='Nghe thử';
-        voiceTest.onclick=async()=>{
+        async function previewModel(provider){
             stopTest();if(enabled||active){statusLine.textContent='Tắt TTS trước khi nghe thử';return;}
-            const provider=ttsPrimary();if(!provider){statusLine.textContent='Chưa chọn provider TTS';return;}if(provider.type==='speech'){startSystemVoicePreview(provider);return;}
-            const ctrl=new AbortController();testCtrl=ctrl;voiceTest.disabled=true;
-            try{statusLine.textContent='Đang tạo audio...';const blob=await ttsProviderAudio(provider,ttsTestText(),ctrl.signal);
-                if(ctrl.signal.aborted||testCtrl!==ctrl)return;testUrl=URL.createObjectURL(blob);const audio=new Audio(testUrl);testAudio=audio;audio.volume=ttsVolume;
-                audio.onended=()=>{if(testCtrl!==ctrl||testAudio!==audio||ctrl.signal.aborted)return;statusLine.textContent='Nghe thử hoàn tất';stopTest();};audio.onerror=()=>{if(testCtrl!==ctrl||testAudio!==audio||ctrl.signal.aborted)return;statusLine.textContent='Không phát được audio; kiểm tra định dạng hoặc parser';stopTest();};
-                await audio.play();if(!ctrl.signal.aborted&&testCtrl===ctrl&&testAudio===audio)statusLine.textContent='Đang đọc thử';
-            }catch(e){if(!ctrl.signal.aborted&&testCtrl===ctrl){statusLine.textContent=serviceRedact(e.message,currentTts()||{});stopTest();}}
-            finally{if(testCtrl===ctrl)voiceTest.disabled=false;}
-        };
-        engine.addEventListener('change',routingChanged);fallback.addEventListener('change',routingChanged);$('speechFallback').addEventListener('change',routingChanged);$('ttsToggle').addEventListener('click',stopTest);
+            if(!provider){statusLine.textContent='Chưa chọn model TTS';return;}const name=provider.modelName||provider.name;stopButton.hidden=false;if(provider.type==='speech'){startSystemVoicePreview(provider,ttsTestText(),message=>{statusLine.textContent=name+' · '+message;if(!message.startsWith('Đang'))stopButton.hidden=true;},voiceLanguage(),true);return;}
+            const ctrl=new AbortController();testCtrl=ctrl;voiceTest.disabled=backupTest.disabled=true;
+            try{statusLine.textContent=name+' · Đang tạo audio…';const blob=await ttsProviderAudio(provider,ttsTestText(),ctrl.signal);
+                if(ctrl.signal.aborted||testCtrl!==ctrl)return;testUrl=URL.createObjectURL(blob);const audio=new Audio(testUrl);testAudio=audio;audio.volume=ttsVolume;audio.playbackRate=typeof preferredSpeechRate==='function'?preferredSpeechRate():1;
+                audio.onended=()=>{if(testCtrl!==ctrl||testAudio!==audio||ctrl.signal.aborted)return;statusLine.textContent=name+' · Nghe thử hoàn tất';stopTest();};audio.onerror=()=>{if(testCtrl!==ctrl||testAudio!==audio||ctrl.signal.aborted)return;statusLine.textContent='Không phát được audio; kiểm tra định dạng hoặc parser';stopTest();};
+                await audio.play();if(!ctrl.signal.aborted&&testCtrl===ctrl&&testAudio===audio)statusLine.textContent=name+' · Đang đọc thử';
+            }catch(e){if(!ctrl.signal.aborted&&testCtrl===ctrl){statusLine.textContent=serviceRedact(e.message,provider);stopTest();}}
+            finally{if(testCtrl===ctrl)voiceTest.disabled=backupTest.disabled=false;}
+        }
+        voiceTest.onclick=()=>previewModel(ttsPrimary());backupTest.onclick=()=>previewModel(ttsFallback());
+        engine.addEventListener('change',routingChanged);fallback.addEventListener('change',()=>{const toggle=$('speechFallback');toggle.checked=!!fallback.value;try{localStorage.setItem('bili-ai-speechFallback',String(toggle.checked));}catch{}routingChanged();});$('speechFallback').addEventListener('change',routingChanged);$('ttsToggle').addEventListener('click',stopTest);
         for(const id of ['voices','edgeVoice','sourceLanguage','targetLanguage'])$(id)?.addEventListener('change',stopTest);
         root.addEventListener('wv-ui-change',event=>{if(!event.detail?.open||event.detail.page!=='engine')stopTest();});
         document.addEventListener('freeze',stopTest);
         onServiceRegistryChange(routingChanged);
+        const catalogs=new Map(),pendingCatalogs=new Map();
+        const languageNote=make('small');engine.before(languageNote);
+        const controls=[{select:engine,button:voiceTest,get:ttsPrimary},{select:fallback,button:backupTest,get:ttsFallback}].map(item=>{
+            const box=make('div');box.className='wvTtsModelSettings';const caption=make('small','Giọng đọc'),choice=make('select');choice.setAttribute('aria-label','Giọng đọc');const reload=make('button','Làm mới giọng Android');reload.type='button';const note=make('small'),styleLabel=make('small','Phong cách đọc'),style=make('textarea');style.rows=2;style.placeholder='Mặc định hoặc hướng dẫn cách đọc';box.append(caption,choice,reload,note,styleLabel,style);item.select.after(box);box.after(item.button);
+            return {...item,box,caption,choice,reload,note,styleLabel,style,signature:''};
+        });
+        function catalogKey(p){return p.serviceId+':'+p.revision.split(':')[0];}
+        function loadCatalog(p,force=false){
+            const key=catalogKey(p);if(pendingCatalogs.has(key)||!force&&catalogs.has(key))return;
+            const controller=new AbortController();pendingCatalogs.set(key,controller);
+            androidBridgeVoices(p,controller.signal).then(list=>{catalogs.set(key,{list});}).catch(e=>{catalogs.set(key,{list:[],error:serviceRedact(e.message,p)});}).finally(()=>{pendingCatalogs.delete(key);refreshTtsSettings?.();});
+        }
+        function updateSettings(){const lang=voiceLanguage();languageNote.textContent='Ngôn ngữ đọc: '+languageName(lang);
+            for(const c of controls){const p=c.get();c.box.hidden=c.button.hidden=!p;if(!p)continue;c.button.textContent='Nghe thử '+(p.modelName||p.name);
+                const native=['edge','speech','android'].includes(p.type),customStyle=['openai','gemini','http'].includes(p.type);
+                c.caption.hidden=c.choice.hidden=!native;c.reload.hidden=p.type!=='android';c.styleLabel.hidden=c.style.hidden=!customStyle;
+                let list=[],note='';
+                if(p.type==='edge')list=(edgeVoiceCatalog[lang]||[]).map(v=>[v,v.replace(/Neural$/,'').split('-').pop()]);
+                if(p.type==='speech')list=Array.from(synth?.getVoices?.()||voices).filter(v=>ttsLanguageMatch(v.lang,lang)).map(v=>[v.voiceURI,v.name+(v.localService?' · Local':' · Online')]);
+                if(p.type==='android'){const key=catalogKey(p),record=catalogs.get(key);list=(record?.list||[]).filter(v=>ttsLanguageMatch(v.lang,lang)).map(v=>[v.id,v.id+(v.network?' · Online':' · Local')]);if(pendingCatalogs.has(key))note='Đang tải giọng…';else if(record?.error)note=record.error;else if(!record)note='Chưa tải danh sách giọng';}
+                if(native&&!list.length&&!note)note='Không có giọng cụ thể cho ngôn ngữ này';
+                if(native){const opts=[['','Tự động theo ngôn ngữ'],...(p.type==='edge'?[]:[['default','Mặc định hệ thống']]),...list];if(p.voice&&!opts.some(o=>o[0]===p.voice)&&!catalogs.get(p.type==='android'?catalogKey(p):'')?.list?.length)opts.push([p.voice,p.voice+' (đã lưu)']);const sig=JSON.stringify([p.id,lang,opts,p.voice]);if(c.signature!==sig){c.signature=sig;c.choice.replaceChildren(...opts.map(([v,n])=>new Option(n,v)));c.choice.value=opts.some(o=>o[0]===p.voice)?p.voice:'';}}
+                c.note.textContent=note;c.note.hidden=!note;if(root.activeElement!==c.style)c.style.value=p.prompts?.tts||'';
+            }
+        }
+        refreshTtsSettings=updateSettings;
+        function applyPreference(p,patch){stopTest();setTtsPreference(p.id,patch);cancelAudioJobs();stop();reposition();nextAudio=0;updateSettings();wake();}
+        for(const c of controls){c.choice.onchange=()=>{const p=c.get();if(p)applyPreference(p,{voice:c.choice.value});};c.style.onchange=()=>{const p=c.get();if(p)applyPreference(p,{style:c.style.value});};c.reload.onclick=()=>{const p=c.get();if(p?.type==='android'){loadCatalog(p,true);updateSettings();}};c.select.addEventListener('change',()=>{updateSettings();const p=c.get();if(p?.type==='android')loadCatalog(p);});}
+        root.addEventListener('wv-ui-change',e=>{if(e.detail?.open&&e.detail.page==='engine'){for(const c of controls){const p=c.get();if(p?.type==='android')loadCatalog(p);}updateSettings();}});
         window.addEventListener('pagehide',stopTest);options(true);refreshTtsVoiceUI();
     }
 
@@ -1244,9 +1290,10 @@
             const raw=localStorage.getItem('bili-ai-'+key+'-volume');
             if(raw!==null&&Number.isFinite(Number(raw))){if(key==='video')videoVolume=clamp(Number(raw),0,1);else ttsVolume=clamp(Number(raw),0,1);}
         }
-        const r=Number(localStorage.getItem('bili-ai-video-rate'));if(r>=.5&&r<=2)preferredRate=r;
+        const r=Number(localStorage.getItem('bili-ai-video-rate'));if(r>=.5&&r<=3)preferredRate=r;
     }catch{}
     const syncControl=(id,fallback,low,high)=>{const value=Number($?.(id)?.value);return clamp(Number.isFinite(value)?value:fallback,low,high);};
+    const preferredSpeechRate=()=>syncControl('ttsPreferredRate',1,.5,2);
     const syncOffsetSeconds=()=>syncControl('syncOffset',0,-2000,2000)/1000;
     const videoFloor=()=>syncControl('videoFloor',80,50,100)/100;
     const baseVideoRate=()=>speedHold?.video===video?speedHold.base:(video?.playbackRate||1);
@@ -1287,7 +1334,7 @@
     }
     function syncCachedDuration(c){
         const text=$('translate').checked?translations.get(translationKey(c)):c.text;
-        const cached=text&&audioCache.get(audioKey(c,text));
+        const cached=typeof cachedAudioForCue==='function'?cachedAudioForCue(c,text)?.audio:text&&audioCache.get(audioKey(c,text));
         return cached&&Number.isFinite(cached.duration)&&cached.duration>0?cached.duration:null;
     }
     function syncPlan(c,t,remaining,fixedSpeechRate=0){
@@ -1300,7 +1347,7 @@
         const speechLimit=fixedSpeechRate||maxRate(),floor=base*videoFloor();
         const targetVideo=clamp(speechLimit/Math.max(.001,demand),floor,base);
         const actualVideo=video?.playbackRate||base;
-        const targetSpeech=clamp(Math.max(1,demand*actualVideo),minRate(),maxRate());
+        const targetSpeech=clamp(Math.max(preferredSpeechRate(),demand*actualVideo),minRate(),maxRate());
         return {...window,targetVideo,targetSpeech,demand,base};
     }
     function syncWriteVideoRate(v,value){if(!v||Math.abs(v.playbackRate-value)<.002)return;syncRateWrites.set(v,value);v.playbackRate=value;}
@@ -1421,7 +1468,7 @@
     function renderVideoControls(){
         if(!$||!$('videoPlay')||(typeof uiVisible==='function'&&!uiVisible()))return;
         const p=$('videoPlay'),r=$('videoRate'),t=$('videoTime'),playing=!!video&&!video.paused&&!video.ended,rate=preferredRate??baseVideoRate();p.disabled=!video;r.disabled=!video;
-        if(![...r.options].some(o=>Number(o.value)===rate))r.add(new Option(rate+'x',String(rate)));r.value=String(rate);
+        if(![...r.options].some(o=>Number(o.value)===rate))r.add(new Option(rate+'x',String(rate)));r.value=String(rate);const slider=$('wvVideoSpeed'),out=$('wvVideoSpeedOut');if(slider&&root.activeElement!==slider)slider.value=String(rate);if(out)out.textContent=rate.toFixed(2)+'×';
         const label=playing?'Pause':'Play';p.title=label;p.setAttribute('aria-label',label);p.textContent=playing?'Ⅱ':'▶';const time=formatVideoTime(video?.currentTime)+' / '+formatVideoTime(video?.duration);if(t.textContent!==time)t.textContent=time;
     }
 
@@ -1430,15 +1477,17 @@
     let audioEpoch=0,audioBytes=0,audioPlayer=null,audioUrl=null,audioHits=0,audioErrors=0,audioUnderruns=0,audioLatency=0,audioDuration=0,audioGenerated=0,audioWait=0;
     let edgeCooldownUntil=0,edgeConsecutiveErrors=0,lastAudioError='',lastAudioProvider='',audioHealthEpoch=-1;
     const edgeEnabled=()=>ttsIsAudio(ttsPrimary());
-    function audioKey(c,text,p=ttsPrimary()){return JSON.stringify([mediaInfo?.key,voiceLanguage(),c.start,c.end,p?.id,p?.revision,p?.type==='edge'?ttsVoiceId(p):p?.voice,text]);}
+    function audioKey(c,text,p=ttsPrimary()){return JSON.stringify([mediaInfo?.key,voiceLanguage(),c.start,c.end,p?.id,p?.revision,p?.type==='edge'?ttsVoiceId(p):p?.voice,p?.prompts?.tts||'',text]);}
     function cancelAudioJobs(){audioEpoch++;lastAudioError='';for(const j of audioJobs.values())j.abort();audioJobs.clear();audioFailures.clear();audioWait=0;}
     function clearAudioPlayer(){if(audioPlayer){audioPlayer.onended=audioPlayer.onerror=audioPlayer.onplaying=null;audioPlayer.pause();audioPlayer.removeAttribute('src');audioPlayer.load();audioPlayer=null;}if(audioUrl){URL.revokeObjectURL(audioUrl);audioUrl=null;}}
+    function cachedAudioForCue(c,text){if(!text)return null;for(const p of [ttsPrimary(),ttsFallback()]){if(!ttsIsAudio(p))continue;const key=audioKey(c,text,p),audio=audioCache.get(key);if(audio)return {key,audio};}return null;}
     function requestAudio(c,text,p=ttsPrimary()){if(!ttsIsAudio(p))return;const k=audioKey(c,text,p),selectedProvider=p.type==='edge'?null:p;
         const healthEpoch=typeof serviceHealthEpoch==='function'?serviceHealthEpoch():0;
         if(audioHealthEpoch!==healthEpoch){audioHealthEpoch=healthEpoch;audioFailures.clear();lastAudioError='';}
         const health=selectedProvider&&typeof serviceHealthStatus==='function'?serviceHealthStatus(selectedProvider):null;
         if((selectedProvider?health&&!health.available:Date.now()<edgeCooldownUntil)||audioCache.has(k)||audioJobs.has(k)||audioJobs.size>=bufferConfig.audioParallel||(audioFailures.get(k)?.until||0)>Date.now())return;
-        const epoch=audioEpoch,ctrl=new AbortController(),start=performance.now();audioJobs.set(k,ctrl);
+        const modelLimit=Math.max(1,Number(p.limits?.concurrency)||bufferConfig.audioParallel);if([...audioJobs.values()].filter(job=>job.providerId===p.id).length>=modelLimit)return;
+        const epoch=audioEpoch,ctrl=new AbortController(),start=performance.now();ctrl.providerId=p.id;audioJobs.set(k,ctrl);
         let timer,timedOut=false;const deadlineMs=selectedProvider?Math.max(1000,Math.min(300000,Number(selectedProvider.limits?.timeoutMs)||60000))+65000:20000;const deadline=new Promise((_,reject)=>{timer=setTimeout(()=>{timedOut=true;ctrl.abort();reject(Error('TTS hard timeout'));},deadlineMs);});
         (async()=>{try{const result=await Promise.race([deadline,ttsProviderAudio(p,text,ctrl.signal)]);
             if(ctrl.signal.aborted||epoch!==audioEpoch)return;
@@ -1447,7 +1496,7 @@
             if(epoch!==audioEpoch||ctrl.signal.aborted)return;
             if(blob.size>cacheLimit())throw Error('Audio too large');
             while((audioBytes+blob.size>cacheLimit()||audioCache.size>=1000)&&audioCache.size){const old=audioCache.keys().next().value;audioBytes-=audioCache.get(old).blob.size;audioCache.delete(old);}
-            audioCache.set(k,{blob,duration,end:c.end,media:videoKey(),played:false,provider:p.name});audioBytes+=blob.size;audioGenerated++;audioLatency+=performance.now()-start;audioDuration+=duration;audioFailures.delete(k);lastAudioError='';if(!selectedProvider)edgeConsecutiveErrors=0;nextAudio=0;
+            audioCache.set(k,{blob,duration,end:c.end,media:videoKey(),played:false,provider:p.name,modelName:p.modelName||p.name});audioBytes+=blob.size;audioGenerated++;audioLatency+=performance.now()-start;audioDuration+=duration;audioFailures.delete(k);lastAudioError='';if(!selectedProvider)edgeConsecutiveErrors=0;nextAudio=0;
         }catch(e){if(epoch===audioEpoch&&(!ctrl.signal.aborted||timedOut)&&(e?.name!=='AbortError'||timedOut)){
             if(e?.code==='SERVICE_COOLDOWN')return;
             lastAudioError=serviceRedact(e.message||String(e),selectedProvider||{});audioErrors++;
@@ -1459,7 +1508,7 @@
     function audioPrefetch(t){if(!edgeEnabled()){if(typeof uiPageVisible!=='function'||uiPageVisible('buffer'))$('audioStats').textContent='Audio buffer đang tắt';return;}
         const relevant=cursor<sentences.length&&syncCueWindow(sentences[cursor]).deadline>t?cursor:cueStart(t-syncOffsetSeconds()),start=Math.min(cueStart(t-syncOffsetSeconds()),relevant),limit=sharedEnd(start);
         let first=null;
-        for(let i=start;i<limit;i++){const c=sentences[i];if(syncCueWindow(c,i).deadline<=t)continue;const text=$('translate').checked?translations.get(translationKey(c)):c.text;const a=text&&audioCache.get(audioKey(c,text));if(!a){if(first===null)first=i-start;if(text)requestAudio(c,text);}}
+        for(let i=start;i<limit;i++){const c=sentences[i];if(syncCueWindow(c,i).deadline<=t)continue;const text=$('translate').checked?translations.get(translationKey(c)):c.text;const a=cachedAudioForCue(c,text)?.audio;if(!a){if(first===null)first=i-start;if(text)requestAudio(c,text);}}
         const continuous=first??(limit-start);
         if(typeof uiPageVisible!=='function'||uiPageVisible('buffer')){
             const p=currentTts(),health=p&&typeof serviceProviderStatus==='function'?serviceProviderStatus(p):Date.now()<edgeCooldownUntil?'Edge nghỉ '+Math.ceil((edgeCooldownUntil-Date.now())/1000)+'s':'';
@@ -1869,6 +1918,7 @@
             speechText=translated;
         }
         const primary=ttsPrimary(),backup=ttsFallback();let provider=ttsCueFallbacks.has(c)?backup:primary;
+        const readyAudio=ttsIsAudio(provider)&&cachedAudioForCue(c,speechText);if(readyAudio){playCached(c,readyAudio.audio,t);return;}
         while(provider&&ttsIsAudio(provider)){
             const key=audioKey(c,speechText,provider),cached=audioCache.get(key);if(cached){playCached(c,cached,t);return;}
             requestAudio(c,speechText,provider);if(!c.audioWaited){c.audioWaited=true;audioUnderruns++;}
@@ -1924,9 +1974,9 @@
             const select=$(id);if(!select)continue;let selected=select.value;
             if(initial)try{selected=localStorage.getItem('bili-ai-'+id)||selected;}catch{}
             if(selected==='vp')selected='stv';
-            select.replaceChildren(...models.map(p=>new Option(p.name,p.id)));
+            select.replaceChildren(...(id==='fallbackProvider'?[new Option('Không dùng','')]:[]),...models.map(p=>new Option(p.modelName||p.name,p.id)));
             if(!models.length)select.add(new Option('Chưa có model dịch',''));
-            select.value=models.some(p=>p.id===selected)?selected:models[0]?.id||'';
+            select.value=id==='fallbackProvider'&&!$('fallbackEnabled').checked?'':models.some(p=>p.id===selected)?selected:id==='fallbackProvider'?'':models[0]?.id||'';
             select.disabled=!models.length;
             try{localStorage.setItem('bili-ai-'+id,select.value);}catch{}
         }
@@ -1938,7 +1988,7 @@
         const intro=make('small','Mỗi dịch vụ dùng chung kết nối và API key cho nhiều model dịch thuật hoặc TTS.'),list=make('div','','wvServiceList'),add=make('button','+ Thêm dịch vụ'),serviceForm=make('div','','wvServiceForm'),modelForm=make('div','','wvServiceForm'),statusLine=make('small','','wvServiceStatus');
         statusLine.id='serviceManagerStatus';statusLine.setAttribute('role','status');serviceForm.hidden=modelForm.hidden=true;
         wrap.append(intro,list,add,serviceForm,modelForm,statusLine);$('fallbackProvider').closest('label').after(wrap);
-        const style=make('style');style.textContent='.wvServiceManager{min-width:0}.wvServiceManager [hidden]{display:none!important}.wvServiceMenu{display:flex;align-items:center;gap:4px;flex-wrap:wrap}.wvServiceMenuActions{display:flex;gap:4px;flex-wrap:wrap}.wvServiceMenuToggle{min-width:34px;font-weight:bold;letter-spacing:1px}.wvServiceCard:last-child{border-bottom:0}.wvServiceManager>small{display:block;margin:5px 0}.wvServiceCard{padding:8px 0;border-bottom:1px solid #444}.wvServiceTitle,.wvModelRow,.wvServiceActions{display:flex;align-items:center;gap:5px;flex-wrap:wrap}.wvServiceTitle>span,.wvModelRow>span{flex:1;min-width:90px;overflow-wrap:anywhere}.wvServiceTitle>span{font-weight:600}.wvModelRow{margin:4px 0 4px 8px}.wvModelRow small{display:block;color:#b8b8b8;font-size:11px}.wvServiceManager button{margin:2px 0!important;flex:none}.wvServiceForm{margin-top:0;padding-top:2px}.wvServiceForm label{display:flex!important;flex-direction:column;align-items:stretch!important;gap:4px;margin:7px 0!important}.wvServiceForm input:not([type=checkbox]),.wvServiceForm select,.wvServiceForm textarea{width:100%!important;max-width:none!important;box-sizing:border-box;min-height:30px}.wvServiceForm textarea{min-height:65px;resize:vertical;max-height:220px}.wvServiceForm .wvServiceCheck{flex-direction:row!important;align-items:center!important}.wvServiceForm .wvServiceCheck input{width:auto}.wvServiceForm details{border:1px solid #444;border-radius:5px;padding:6px;margin:8px 0}.wvServiceForm summary{cursor:pointer;font-weight:600}.wvServiceStatus{white-space:pre-wrap;overflow-wrap:anywhere}.wvServiceDiagnostics{white-space:pre-wrap;overflow-wrap:anywhere;font:11px/1.4 monospace;max-height:190px;overflow:auto}.wvServiceLimits{display:grid;grid-template-columns:1fr 1fr;gap:0 8px}';root.append(style);
+        const style=make('style');style.textContent='.wvServiceManager{min-width:0}.wvServiceManager [hidden]{display:none!important}.wvServiceMenu{display:flex;align-items:center;gap:4px;flex-wrap:wrap}.wvServiceMenuActions{display:flex;gap:4px;flex-wrap:wrap}.wvServiceMenuToggle{min-width:34px;font-weight:bold;letter-spacing:1px}.wvServiceCard:last-child{border-bottom:0}.wvServiceManager>small{display:block;margin:5px 0}.wvServiceCard{padding:8px 0;border-bottom:1px solid #444}.wvServiceTitle,.wvModelRow,.wvServiceActions{display:flex;align-items:center;gap:5px;flex-wrap:wrap}.wvProviderLink{flex:1!important;text-align:left;background:transparent!important;border:0!important;min-height:40px;white-space:normal;overflow-wrap:anywhere}.wvServiceTitle>span,.wvModelRow>span{flex:1;min-width:90px;overflow-wrap:anywhere}.wvServiceTitle>span{font-weight:600}.wvModelRow{margin:4px 0 4px 8px}.wvModelRow small{display:block;color:#b8b8b8;font-size:11px}.wvServiceManager button{margin:2px 0!important;flex:none}.wvServiceForm{margin-top:0;padding-top:2px}.wvServiceForm label{display:flex!important;flex-direction:column;align-items:stretch!important;gap:4px;margin:7px 0!important}.wvServiceForm input:not([type=checkbox]),.wvServiceForm select,.wvServiceForm textarea{width:100%!important;max-width:none!important;box-sizing:border-box;min-height:30px}.wvServiceForm textarea{min-height:65px;resize:vertical;max-height:220px}.wvServiceForm .wvServiceCheck{flex-direction:row!important;align-items:center!important}.wvServiceForm .wvServiceCheck input{width:auto}.wvServiceForm details{border:1px solid #444;border-radius:5px;padding:6px;margin:8px 0}.wvServiceForm summary{cursor:pointer;font-weight:600}.wvServiceStatus{white-space:pre-wrap;overflow-wrap:anywhere}.wvServiceDiagnostics{white-space:pre-wrap;overflow-wrap:anywhere;font:11px/1.4 monospace;max-height:190px;overflow:auto}.wvServiceLimits{display:grid;grid-template-columns:1fr 1fr;gap:0 8px}';root.append(style);
         const serviceFields={},modelFields={};
         function field(parent,fields,key,title,type='text',options=[]){
             const label=make('label'),caption=make('span',title),input=make(type==='textarea'?'textarea':type==='select'?'select':'input');
@@ -1990,15 +2040,17 @@
         field(testDetails,modelFields,'testText','Nội dung thử','textarea');
         const testButton=make('button','Test API'),stopButton=make('button','Dừng'),previewButton=make('button','Xem request'),testActions=make('div','','wvServiceActions'),diagnostics=make('pre','','wvServiceDiagnostics');diagnostics.hidden=true;testActions.append(testButton,stopButton,previewButton);testDetails.append(testActions,diagnostics);
         const modelSave=make('button','Lưu model'),modelCancel=make('button','Hủy'),modelActions=make('div','','wvServiceActions');modelActions.append(modelSave,modelCancel);modelForm.append(modelActions);
-        let serviceEdit='',modelService='',modelEdit='',testController=null,testAudio=null,testUrl=null,activeFormActions=null,bridgeController=null;
+        let serviceEdit='',modelService='',modelEdit='',testController=null,testAudio=null,testUrl=null,activeFormActions=null,bridgeController=null,selectedService='';
         wrap.getFormControls=()=>({actions:activeFormActions,status:activeFormActions?statusLine:null});
         function notifyForms(resetScroll=false){wrap.dispatchEvent(new CustomEvent('wv-service-form',{bubbles:true,detail:{resetScroll}}));}
         const value=(fields,key)=>fields[key].type==='checkbox'?fields[key].checked:fields[key].value;
         const assign=(fields,key,v)=>{if(fields[key].type==='checkbox')fields[key].checked=!!v;else fields[key].value=v??'';};
         function stopTests(){if(testController&&typeof stopSystemVoicePreview==='function')stopSystemVoicePreview();testController?.abort();testController=null;if(testAudio){testAudio.onended=testAudio.onerror=null;testAudio.pause();testAudio.removeAttribute('src');testAudio.load();testAudio=null;}if(testUrl){URL.revokeObjectURL(testUrl);testUrl=null;}testButton.disabled=false;}
         wrap.stopTests=stopTests;
-        function closeForms(){bridgeController?.abort();bridgeController=null;bridgeLoad.disabled=false;stopTests();for(const menu of list.querySelectorAll('.wvServiceMenu'))menu.closeMenu?.();activeFormActions=null;list.hidden=add.hidden=intro.hidden=false;serviceForm.hidden=modelForm.hidden=true;serviceEdit=modelService=modelEdit='';serviceFields.apiKeys.value='';serviceFields.headers.value='';diagnostics.textContent='';diagnostics.hidden=true;notifyForms();}
-        wrap.closeActiveForm=()=>{if(!activeFormActions)return false;closeForms();statusLine.textContent='';return true;};
+        function closeForms(){bridgeController?.abort();bridgeController=null;bridgeLoad.disabled=false;stopTests();for(const menu of list.querySelectorAll('.wvServiceMenu'))menu.closeMenu?.();activeFormActions=null;list.hidden=add.hidden=intro.hidden=false;serviceForm.hidden=modelForm.hidden=true;serviceEdit=modelService=modelEdit='';serviceFields.apiKeys.value='';serviceFields.headers.value='';diagnostics.textContent='';diagnostics.hidden=true;add.hidden=intro.hidden=!!selectedService;notifyForms();}
+        wrap.closeActiveForm=()=>{if(activeFormActions){closeForms();statusLine.textContent='';return true;}if(selectedService){selectedService='';render();notifyForms(true);return true;}return false;};
+        wrap.viewTitle=()=>activeFormActions?(serviceEdit?serviceTitle.textContent:modelForm.hidden?'Thêm dịch vụ':modelTitle.textContent):serviceRecords().find(x=>x.id===selectedService)?.name||'Dịch vụ và model';
+        wrap.resetView=()=>{closeForms();selectedService='';render();};
         function syncServiceFields(){
             const native=['edge','speech'].includes(serviceFields.type.value),bridge=serviceFields.type.value==='android';
             for(const k of ['endpoint','apiKeys','revealKeys','keyRequired'])serviceFields[k].closest('label').hidden=native||bridge&&['endpoint','keyRequired'].includes(k);
@@ -2070,16 +2122,16 @@
             actions.append(edit,remove);menu.append(toggle,actions);return menu;
         }
         function render(){
-            list.replaceChildren();for(const service of serviceRecords()){
-                const card=make('div','','wvServiceCard'),title=make('div','','wvServiceTitle'),name=make('span',service.name),edit=make('button','Sửa'),del=make('button','Xóa');title.append(name,actionMenu(service.name,edit,del));card.append(title);
+            list.replaceChildren();const records=serviceRecords();if(selectedService&&!records.some(s=>s.id===selectedService))selectedService='';add.hidden=!!selectedService;intro.hidden=!!selectedService;for(const service of records.filter(s=>!selectedService||s.id===selectedService)){
+                const card=make('div','','wvServiceCard'),title=make('div','','wvServiceTitle'),name=make('button',service.name+(selectedService?'':' · '+service.models.length+' model'),'wvProviderLink'),edit=make('button','Sửa'),del=make('button','Xóa');name.type='button';name.onclick=()=>{if(selectedService)openService(service);else{selectedService=service.id;render();notifyForms(true);}};title.append(name);if(selectedService)title.append(actionMenu(service.name,edit,del));card.append(title);if(!selectedService){list.append(card);continue;}
                 edit.onclick=()=>openService(service);del.onclick=()=>{if(!confirm('Xóa dịch vụ '+service.name+' và '+service.models.length+' model?'))return;try{closeForms();saveServiceRecords(serviceRecords().filter(x=>x.id!==service.id));statusLine.textContent='Đã xóa dịch vụ';}catch(e){statusLine.textContent=e.message;}};
-                for(const model of service.models){const row=make('div','','wvModelRow'),label=make('span',model.name);label.append(make('small',(model.kind==='tts'?'TTS':'Dịch thuật')+(model.model?' · '+model.model:'')));const editModel=make('button','Sửa'),deleteModel=make('button','Xóa');editModel.onclick=()=>openModel(service,model);deleteModel.onclick=()=>{if(!confirm('Xóa model '+model.name+'?'))return;try{closeForms();saveServiceRecords(serviceRecords().map(x=>x.id===service.id?{...x,models:x.models.filter(m=>m.id!==model.id),revision:nextServiceRevision()}:x));statusLine.textContent='Đã xóa model';}catch(e){statusLine.textContent=e.message;}};row.append(label,actionMenu(model.name,editModel,deleteModel));card.append(row);}
+                for(const model of service.models){const row=make('div','','wvModelRow'),label=make('button',model.name,'wvProviderLink');label.type='button';label.onclick=()=>openModel(service,model);label.append(make('small',(model.kind==='tts'?'TTS':'Dịch thuật')+(model.model?' · '+model.model:'')));const editModel=make('button','Sửa'),deleteModel=make('button','Xóa');editModel.onclick=()=>openModel(service,model);deleteModel.onclick=()=>{if(!confirm('Xóa model '+model.name+(['engine','ttsFallbackProvider','primaryProvider','fallbackProvider'].some(id=>$(id)?.value===model.id)?' (đang được chọn)':'')+'?'))return;try{closeForms();saveServiceRecords(serviceRecords().map(x=>x.id===service.id?{...x,models:x.models.filter(m=>m.id!==model.id),revision:nextServiceRevision()}:x));statusLine.textContent='Đã xóa model';}catch(e){statusLine.textContent=e.message;}};row.append(label,actionMenu(model.name,editModel,deleteModel));card.append(row);}
                 const addModel=make('button','+ Thêm model');addModel.onclick=()=>openModel(service);card.append(addModel);list.append(card);
             }
             if(!services.length)list.append(make('small','Chưa có dịch vụ. Thêm dịch vụ để cấu hình dịch thuật hoặc TTS.'));
         }
         add.onclick=()=>openService();serviceCancel.onclick=modelCancel.onclick=closeForms;
-        serviceSave.onclick=()=>{try{const isNew=!serviceEdit,record=serviceDraft();saveServiceRecords([...serviceRecords().filter(x=>x.id!==record.id),record]);closeForms();statusLine.textContent='Đã lưu '+record.name;if(isNew)openModel(record);}catch(e){statusLine.textContent=e.message;}};
+        serviceSave.onclick=()=>{try{const isNew=!serviceEdit,record=serviceDraft();saveServiceRecords([...serviceRecords().filter(x=>x.id!==record.id),record]);closeForms();statusLine.textContent='Đã lưu '+record.name;if(isNew){selectedService=record.id;render();notifyForms(true);}}catch(e){statusLine.textContent=e.message;}};
         modelSave.onclick=()=>{try{const {service,model}=modelDraft();saveServiceRecords(serviceRecords().map(x=>x.id===service.id?{...x,models:[...x.models.filter(m=>m.id!==model.id),model],revision:nextServiceRevision()}:x));closeForms();statusLine.textContent='Đã lưu '+model.name;}catch(e){statusLine.textContent=e.message;}};
         modelFields.kind.onchange=()=>{syncModelFields(true);modelFields.testText.value=modelFields.kind.value==='tts'?'Xin chào, đây là giọng đọc thử.':'Translate Hello into Vietnamese. Return only the translation.';};modelFields.supportsReasoning.onchange=()=>syncModelFields();
         previewButton.onclick=()=>{try{const {provider}=modelDraft();diagnostics.textContent=JSON.stringify(serviceRequestPreview(provider,provider.kind,modelFields.testText.value),null,2);diagnostics.hidden=false;}catch(e){statusLine.textContent=e.message;}};
@@ -2113,9 +2165,10 @@
         const make=(tag,cls='',text='')=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text)e.textContent=text;return e;};
         const paths={audio:'M3 10v4m4-7v10m5-14v18m5-14v10m4-7v4',source:'M4 5h16v14H4zM10 10a2 2 0 1 0 0 4m8-4a2 2 0 1 0 0 4',translate:'M3 5h12M9 2v3m3 0q-1 9-9 12M5 7q3 7 10 10m0 4 4-10 4 10m-7-3h6',engine:'M12 3a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zm-6 8a6 6 0 0 0 12 0m-6 6v4m-3 0h6',font:'M3 5h18M12 5v15M8 20h8',sync:'M4 7h16l-4-4M20 17H4l4 4',merge:'M4 5h5l9 14m-14 0h5L18 5m-5 0h5v5m-5 9h5v-5',buffer:'M3 4h18v5H3zM3 15h18v5H3z',debug:'M8 8h8v10H8zM4 9l4 2m8 0 4-2M4 16h4m8 0h4M9 8V5m6 3V5',volume:'M3 9v6h4l5 4V5L7 9H3zm13-1q6 4 0 8',right:'m9 6 6 6-6 6',left:'m15 6-6 6 6 6',close:'m6 6 12 12M18 6 6 18',check:'m5 12 4 4L19 6'};
         const svg=id=>'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+paths[id]+'"/></svg>';
-        const pages=[['source','Nguồn phụ đề','source'],['translate','Dịch thuật','translate'],['engine','Giọng đọc','engine'],['volume','Âm lượng','volume'],['buffer','Buffer','buffer'],['advanced','Cài đặt nâng cao','sync']];
+        const pages=[['source','Nguồn phụ đề','source'],['translate','Dịch thuật','translate'],['engine','Giọng đọc','engine'],['volume','Âm lượng','volume'],['speed','Tốc độ','sync'],['buffer','Buffer','buffer'],['advanced','Cài đặt nâng cao','sync']];
         const style=make('style');style.textContent=":host{color-scheme:dark}\nsection,section.collapsed{position:relative;display:block;width:max-content;max-width:none;max-height:none;padding:0;overflow:visible;border:0;border-radius:0;background:transparent;box-shadow:none;color:#f4f4f4;font:13px/1.4 Arial,sans-serif}\nsection>header{position:static;display:flex;min-height:0;padding:0;margin:0;gap:0;background:transparent;touch-action:none;user-select:none}\n.wvLauncher{display:grid;place-items:center;position:relative;width:40px;height:40px;padding:0;margin:0;border:1px solid #ffffff20;border-radius:50%;background:#181818dc;color:#f4f4f4;box-shadow:0 2px 8px #0004;cursor:pointer;touch-action:none;backdrop-filter:blur(10px)}\n.wvLauncher:hover,.wvLauncher[aria-expanded=true]{background:#363636ed}\n.wvLauncher svg{width:23px;height:23px}.wvDot{position:absolute;right:5px;bottom:5px;width:6px;height:6px;border-radius:50%;background:#777;box-shadow:0 0 0 2px #181818}\n.wvLauncher[data-active=true] .wvDot{background:#8adbb2}.wvLauncher[data-active=false] svg{opacity:.65}\n.wvLauncher svg,.wvMenuPanel svg{stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}\n.wvMenuPanel{position:absolute;z-index:5;display:flex;flex-direction:column;box-sizing:border-box;width:290px;overflow:hidden;background:#222222f2;color:#f5f5f5;border:1px solid #ffffff15;border-radius:12px;box-shadow:0 6px 24px #0007;backdrop-filter:blur(14px);font:13px/1.45 Arial,sans-serif;overscroll-behavior:contain}\n.wvMenuHead{flex:none;display:flex;align-items:center;gap:8px;min-height:38px;padding:5px 8px;border-bottom:1px solid #ffffff15;box-sizing:border-box}\n.wvMenuHead b{min-width:0;flex:1;font-size:13px;font-weight:600}\n.wvMenuHead button{display:grid;place-items:center;flex:none;width:28px;height:28px;margin:0;padding:4px;border:0;background:transparent;color:inherit;border-radius:50%}\n.wvMenuHead button:hover{background:#ffffff18}.wvMenuHead svg{width:17px;height:17px}\n.wvMenuScroll{min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#666 transparent;padding:4px 0}\n.wvHome,.wvChoices{padding:0 4px}.wvMenuRow{display:flex;align-items:center;width:100%;min-height:36px;box-sizing:border-box;gap:9px;padding:8px;margin:0;border:0;border-radius:5px;background:transparent;color:inherit;text-align:left;font:inherit;cursor:pointer}\n.wvMenuRow:hover,.wvMenuRow:focus-visible{background:#ffffff14}.wvMenuRow .wvLabel{flex:1;min-width:0}.wvMenuRow .wvValue{max-width:46%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#bdbdbd;font-size:11px;flex:none}\n.wvMenuRow svg{width:17px;height:17px;flex:none;vertical-align:middle}.wvMenuRow .wvArrow svg{width:13px;height:13px;color:#bdbdbd}\n.wvSwitch{width:33px;height:18px;border-radius:20px;background:#666;position:relative;flex:none}.wvSwitch:after{content:\"\";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#eee;transition:transform .15s}\n.wvMenuRow[aria-checked=true] .wvSwitch{background:#e8e8e8}.wvMenuRow[aria-checked=true] .wvSwitch:after{transform:translateX(15px);background:#292929}\n.wvPage{padding:5px 10px 9px;min-width:0;overflow-wrap:anywhere}.wvPage .tabpane{overflow:visible}.wvPage .group,.wvPage details{background:transparent;border:0;border-radius:0;border-bottom:1px solid #ffffff13;padding:7px 0;margin:3px 0}\n.wvPage .group>b,.wvPage summary,.wvPage .sectionTitle{font-size:12px;color:#e4e4e4}.wvPage label{margin:6px 0}.wvPage small{color:#aaa}\n.wvPage button:not(.wvMenuRow){border:0;background:#ffffff12;color:#eee;border-radius:6px;min-height:30px;padding:5px 9px;margin:3px 2px}\n.wvPage button:not(.wvMenuRow):hover{background:#ffffff26}\n.wvPage select,.wvPage input:not([type=checkbox]):not([type=range]):not([type=color]),.wvPage textarea{background:#333;color:#eee;border:1px solid #ffffff20;border-radius:6px;min-height:30px;padding:5px 7px}\n.wvPage input[type=range]{accent-color:#ddd;width:100%;max-width:none}.wvPage input[type=checkbox]{accent-color:#ddd;width:16px;height:16px}\n.wvPage .metric,.wvPage .metric.wide{background:#ffffff08;border:0;border-radius:6px}.wvPage .meter i{background:#bbb}.wvPage #status{color:#ddd;border:0;padding:4px 0;max-height:none}\n.wvPage #volumeControls{display:block}.wvPage #volumeControls label{margin:8px 0}\n.wvPage .wvChoiceSource{display:none!important}.wvPage .wvChoiceLink{padding:8px 4px}.wvPage .wvChoiceLink:disabled{opacity:.4}\n.wvMenuFoot{flex:none;padding:5px 9px;border-top:1px solid #ffffff13;color:#999;font-size:10px}\n@media (pointer:coarse){.wvLauncher{width:42px;height:42px}.wvMenuRow{min-height:40px}.wvMenuHead button{width:34px;height:34px}}";style.textContent+="\n.wvMenuPanel{font-size:13px}.wvMenuRow{min-height:36px;padding:7px 8px}.wvMenuRow[aria-pressed=true]{background:#ffffff12}.wvMenuRow:disabled{opacity:.45;cursor:default}.wvMenuHead{background:#242424;min-height:40px}\n.wvMenuFoot{padding:4px 9px;font-size:10px}.wvPage{padding:5px 8px 8px}\n.wvPage .group,.wvPage details{margin:0;padding:5px 0;border:0}.wvPage .group:empty{display:none}.wvPage .group>b{display:block;margin:5px 3px;font-size:11px;color:#aaa;font-weight:500}\n.wvPage .wvField{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:34px;padding:3px 5px;margin:0;box-sizing:border-box}.wvField>span:first-child{flex:1;min-width:0}\n.wvPage .wvToggleField input[type=checkbox]{appearance:none;-webkit-appearance:none;position:relative;width:32px;height:18px;flex:none;margin:0;border:0;border-radius:20px;background:#666;cursor:pointer;vertical-align:middle}\n.wvPage .wvToggleField input[type=checkbox]:before{content:\"\";position:absolute;left:2px;top:2px;width:14px;height:14px;background:#eee;border-radius:50%;transition:transform .15s}\n.wvPage .wvToggleField input[type=checkbox]:checked{background:#ddd}.wvPage .wvToggleField input[type=checkbox]:checked:before{transform:translateX(14px);background:#292929}\n.wvPage .wvField input:disabled{opacity:.4;cursor:default}.wvPage .wvField input[type=number]{width:68px;max-width:42%;flex:none;text-align:right;height:28px;min-height:28px}.wvPage .wvField input[type=color]{width:38px;height:24px;flex:none;border:0;background:#444;border-radius:5px;padding:2px}\n.wvPage .wvSelectLabel{display:block;margin:0;padding:0}.wvPage .wvChoiceLink{min-height:34px;padding:6px 4px;gap:5px}.wvPage .wvChoiceLink>span:first-child{display:none}.wvPage .wvChoiceLink .wvValue{max-width:48%}\n.wvPage .rangeLabel,.wvPage .wvVolumeField{display:flex;flex-direction:column;padding:5px;margin:1px 0;gap:2px}.wvPage .rangeHead{font-size:12px}.wvPage input[type=range]{height:18px;max-width:none;margin:1px 0;padding:0}\n.wvPage #captionPreview{height:56px;background:#141414;margin:3px 0 6px}.wvPage .compactGrid,.wvPage .pair{display:block}.wvPage .compactGrid label{margin:0}\n.wvPage .wvDetailLink{border-top:1px solid #ffffff10;margin-top:3px}.wvPage .wvDetailLink>span:first-child{display:none}\n.wvPage .wvSourceSummary{padding:8px;background:#ffffff08;border-radius:8px;margin:2px 0 5px;overflow-wrap:anywhere}.wvSourceSummary b{display:block;font-size:13px}.wvSourceSummary small{font-size:11px;margin:2px 0}\n.wvPage .wvAction{width:100%;margin:4px 0!important}.wvPage #media{color:#ccc}.wvPage #status{color:#bdbdbd;font-size:11px}\n.wvPage .wvSection{display:block;color:#bdbdbd;font-size:11px;font-weight:500;margin:8px 5px 3px}.wvPage .metrics{display:flex;flex-direction:column;gap:2px;margin:3px 0 6px}\n.wvPage .metric{display:flex;justify-content:space-between;align-items:center;gap:6px;background:transparent;padding:4px 5px}.wvPage .metric span{margin:0;color:#aaa}.wvPage .metric strong{font-size:12px;font-weight:500;text-align:right}.wvPage .metric.wide{display:grid;grid-template-columns:1fr auto;padding:8px;background:#ffffff09}.wvPage .metric.wide strong{font-size:14px}.wvPage .metric.wide .meter{grid-column:1/-1;height:4px;background:#ffffff20;margin:3px 0 0}.wvPage .metric.wide span{display:inline}.wvPage .metric[data-warning=true] strong{color:#efb68a}\n.wvPage #inspectSummary,.wvPage #inspectDetail{background:#181818;max-height:none!important;overflow-wrap:anywhere;padding:5px;white-space:pre-wrap}\n.wvPage [data-pane=\"3\"] .compactGrid label{display:flex;grid-template-columns:none;gap:5px}.wvPage [data-pane=\"3\"] .compactGrid label span:first-child{flex:1}\n@media (pointer:coarse){.wvPage .wvField,.wvPage .wvChoiceLink{min-height:40px}.wvPage input[type=range]{height:24px}}\n";root.append(style);
         const polish=make('style');polish.textContent=`
+            .wvTtsModelSettings{padding:7px 0;border-bottom:1px solid #ffffff18}.wvTtsModelSettings select,.wvTtsModelSettings textarea{width:100%;min-height:36px;box-sizing:border-box}.wvVolumeField input[type=range]{width:100%;max-width:none;touch-action:pan-y}.wvMenuRow{min-height:40px}.wvMenuHead button{width:36px;height:36px}.wvMenuPanel [hidden]{display:none!important}
             .wvMenuPanel{isolation:isolate}.wvMenuPanel[data-compact=true] .wvMenuFoot{display:none}.wvPage,.wvMenuScroll{scrollbar-gutter:stable}
             .wvPage textarea{min-height:92px;max-height:240px;resize:vertical;line-height:1.45;font:12px/1.45 ui-monospace,monospace}
             .wvPage input:not([type=checkbox]):not([type=range]):not([type=color]){min-width:0;box-sizing:border-box}
@@ -2146,7 +2199,7 @@
         const contents={};
         function content(id,nodes){const p=make('div','wvPage');p.hidden=true;p.append(...nodes);scroll.append(p);contents[id]=p;}
         const syncGroups=[label('minRate').closest('.group'),label('videoFloor').closest('.group'),$('sync')].filter(Boolean);
-        content('sync',[...new Set(syncGroups)]);
+        const speedBox=make('div');content('speed',[speedBox]);
         pane(0).prepend($('status'));$('status').style.maxHeight='none';$('status').style.overflow='visible';
         if(siteAdapter.id!=='bilibili')label('api').hidden=true;
         label('subVisible').hidden=false;
@@ -2156,7 +2209,7 @@
         const source=pane(0),caption=pane(5),translation=pane(1),enginePane=pane(2),buffer=pane(3),debug=pane(4);
         const detailsPages=[],parentPages=new Map(),pageNames=new Map(pages.map(([id,title])=>[id,title]));
         content('advanced',[]);
-        for(const [id,title] of [['font','Cài đặt phụ đề'],['sync','Đồng bộ TTS'],['debug','Debug']]){
+        for(const [id,title] of [['font','Cài đặt phụ đề'],['debug','Chẩn đoán']]){
             parentPages.set(id,'advanced');pageNames.set(id,title);detailsPages.push({id,title,parent:'advanced'});
         }
         function advanced(id,title,parent,nodes){
@@ -2169,15 +2222,15 @@
         const verifyBox=$('verified').closest('details');advanced('source-info','Thông tin nguồn','source',detachDetails(verifyBox));
         const context=$('contextAuto').closest('details'),prompt=$('promptSingle').closest('details');
         const providerGroup=$('wvServiceManager');
-        advanced('translation-context','Ngữ cảnh dịch','advanced',detachDetails(context));
-        advanced('translation-prompt','Prompt dịch','advanced',detachDetails(prompt));
+        advanced('translation-context','Ngữ cảnh dịch','translate',detachDetails(context));
+        advanced('translation-prompt','Prompt dịch','translate',detachDetails(prompt));
         advanced('services','Dịch vụ và model','advanced',[providerGroup]);
         stash.append($('languageProviderNote'));
         stash.append($('translationStatus'));
-        const mergeGroup=label('mergeCue').closest('.group'),musicDetails=$('skipMusic').closest('details'),fontDetails=$('subFont').closest('details');
+        const mergeGroup=label('mergeCue').closest('.group'),musicDetails=$('skipMusic').closest('details'),fontDetails=$('subFont').closest('details');caption.append($('export'));
         advanced('caption-style','Kiểu chữ và nền','font',detachDetails(fontDetails));
-        advanced('caption-process','Xử lý phụ đề','font',[mergeGroup,...detachDetails(musicDetails)]);
-        const cfg=$('batchMax').closest('details');advanced('buffer-config','Cấu hình buffer','advanced',detachDetails(cfg));
+        advanced('caption-process','Xử lý lời thoại','advanced',[mergeGroup,...detachDetails(musicDetails)]);
+        const cfg=$('batchMax').closest('details');advanced('buffer-config','Cấu hình buffer','buffer',detachDetails(cfg));
         const inspector=$('inspectList').closest('details'),monitor=$('debugCards').closest('details');
         // Preserve the pane ancestor required by Core, but move each panel's actual contents.
         const monitorNodes=detachDetails(monitor);debug.prepend(...monitorNodes,$('sync'));
@@ -2186,7 +2239,18 @@
         for(const e of [buffer.querySelector('b'),...buffer.querySelectorAll(':scope > b'),debug.querySelector(':scope > b')].filter(Boolean))e.classList.add('wvSection');
         // Retain access to video defaults without duplicating the player's own control bar.
         const videoRate=$('videoRate'),videoTime=$('videoTime');
-        const videoSettings=make('div');videoSettings.append(videoTime,videoRate);advanced('video-defaults','Video mặc định','advanced',[videoSettings]);
+        stash.append(videoTime,videoRate);
+        function speedSlider(id,text,min,max,step,value,handler){const l=make('label','wvVolumeField'),head=make('span','rangeHead'),out=make('output'),input=make('input');input.id=id;out.id=id+'Out';Object.assign(input,{type:'range',min,max,step,value});input.setAttribute('aria-label',text);head.append(make('span','',text),out);l.append(head,input);input.oninput=()=>{out.textContent=Number(input.value).toFixed(2)+'×';handler(Number(input.value));};out.textContent=Number(value).toFixed(2)+'×';speedBox.append(l);return input;}
+        const videoSlider=speedSlider('wvVideoSpeed','Tốc độ video',.5,3,.05,preferredRate??baseVideoRate(),onUserVideoRate);
+        let savedSpeech=1;try{const v=localStorage.getItem('wv-tts-preferred-rate');if(v!==null&&Number.isFinite(+v))savedSpeech=clamp(+v,.5,2);}catch{}
+        const speechSlider=speedSlider('ttsPreferredRate','Tốc độ TTS ưu tiên',.5,2,.05,savedSpeech,v=>{try{localStorage.setItem('wv-tts-preferred-rate',String(v));}catch{}onSyncSettingsChange();});
+        const syncDetails=make('details');syncDetails.append(make('summary','','Cài đặt đồng bộ'),...syncGroups.filter(x=>x!==$('sync')));speedBox.append(syncDetails);
+        const resetSpeed=make('button','wvAction','Khôi phục mặc định');resetSpeed.onclick=()=>{videoSlider.value='1';videoSlider.oninput();speechSlider.value='1';speechSlider.oninput();$('minRate').value='.9';$('rate').value='1.5';for(const [id,v] of [['minRate',.9],['rate',1.5],['videoFloor',80],['syncOffset',0]]){$(id).value=v;$(id).dispatchEvent(new Event('change',{bubbles:true}));}};speedBox.append(resetSpeed);
+        stash.append(label('speechFallback'),label('fallbackEnabled'),$('edgeVoice'),$('voices'),$('customTtsVoice'));
+        const apiLabel=label('api');contents['source-info'].append(apiLabel,$('sourceLanguageInfo'));
+        const duck=$('duckSettings'),duckDetails=make('details');duckDetails.append(make('summary','','Thời gian giảm âm'));for(const id of ['duckAttack','duckHold','duckRelease'])duckDetails.append(label(id));duck.append(duckDetails);const level=$('duckLevel');level.type='range';level.style.width='100%';level.style.maxWidth='none';level.addEventListener('input',()=>level.dispatchEvent(new Event('change',{bubbles:true})));
+        const duckActual=make('small');duckActual.id='wvDuckActual';duck.prepend(duckActual);
+        const voiceGroup=enginePane.querySelector('.group>b');if(voiceGroup)voiceGroup.remove();
         for(const id of ['translate','fallbackEnabled','speechFallback','duckEnabled','debugCapture','mergeCue','skipMusic','showMusic','subVisible','api','contextAuto']){
             const el=$(id),l=label(id);if(!el||!l||l===el)continue;
             const text=[...l.childNodes].filter(n=>n!==el).map(n=>n.textContent).join('').trim();if(!text)continue;
@@ -2202,7 +2266,7 @@
         function row(parent,text,icon,fn,suffix=true){
             const b=make('button','wvMenuRow');b.type='button';const pic=make('span');if(icon)pic.innerHTML=svg(icon);else pic.style.width='17px';b.append(pic,make('span','wvLabel',text));const value=make('span','wvValue');b.append(value);if(suffix){const a=make('span','wvArrow');a.innerHTML=svg('right');b.append(a);}b.onclick=fn;parent.append(b);return {b,value,pic};
         }
-        const tts=row(home,'Thuyết minh TTS','audio',()=>{$('ttsToggle').click();refresh();},false);tts.value.remove();tts.b.setAttribute('role','switch');tts.b.append(make('span','wvSwitch'));
+        const tts=row(home,'Thuyết minh TTS','audio',()=>{$('ttsToggle').click();refresh();},false);tts.b.setAttribute('role','switch');tts.b.append(make('span','wvSwitch'));
         const cc=row(home,'Hiện phụ đề','font',()=>{$('captionToggle').click();refresh();},false);cc.value.remove();cc.b.setAttribute('role','switch');cc.b.append(make('span','wvSwitch'));
         stash.append(label('subVisible'));
         for(const [id,text,icon] of pages)rows.set(id,row(home,text,icon,()=>show(id)));
@@ -2210,19 +2274,9 @@
         parentPages.set('buffer-preview','buffer');pageNames.set('buffer-preview','Xem trước cache');
         for(const d of detailsPages){const l=row(contents[d.parent],d.title,null,()=>{if(d.id==='services')parentPages.set('services',d.parent);show(d.id);});l.b.classList.add('wvDetailLink');}
 
-        const selectNames={sourceLanguage:'Ngôn ngữ nguồn',targetLanguage:'Dịch sang',videoRate:'Tốc độ mặc định',contextPrev:'Câu trước',contextNext:'Câu sau',tracks:'Phụ đề',engine:'Provider chính',ttsFallbackProvider:'Provider dự phòng',edgeVoice:'Giọng Edge (tự động)',voices:'Giọng Web Speech (tự động)',primaryProvider:'Provider chính',fallbackProvider:'Provider dự phòng',subFont:'Font',subWeight:'Kiểu chữ',subMode:'Ngôn ngữ phụ đề',contextStyle:'Phong cách dịch'};
+        const selectNames={sourceLanguage:'Ngôn ngữ nguồn',targetLanguage:'Dịch sang',videoRate:'Tốc độ mặc định',contextPrev:'Câu trước',contextNext:'Câu sau',tracks:'Phụ đề',engine:'Model chính',ttsFallbackProvider:'Model dự phòng',edgeVoice:'Giọng Edge (tự động)',voices:'Giọng Web Speech (tự động)',primaryProvider:'Model chính',fallbackProvider:'Model dự phòng',subFont:'Font',subWeight:'Kiểu chữ',subMode:'Ngôn ngữ phụ đề',contextStyle:'Phong cách dịch'};
         for(const [id,name] of Object.entries(selectNames)){const el=$(id);if(!el||!el.closest('.wvPage'))continue;const container=make('div'),lab=el.closest('label');if(lab&&lab.contains(el)&&lab.querySelectorAll('input,select,textarea').length===1){lab.replaceChildren(el,container);lab.classList.add('wvSelectLabel');}else el.after(container);const l=row(container,name,null,()=>showChoice(el,name));l.b.classList.add('wvChoiceLink');if(id==='tracks')l.b.classList.add('wvTrackChoice');el.classList.add('wvChoiceSource');links.push({el,container,...l});}
-        function ttsMenuVoiceLabel(){
-            const p=ttsPrimary();
-            if(!p)return 'Chưa chọn provider TTS';
-            const name=p.name||$('engine').selectedOptions[0]?.textContent||'';
-            if(p.voice)return p.voice==='default'?name+' · Mặc định hệ thống':name+' · '+p.voice;
-            if(p.type==='edge'||p.type==='speech'){
-                const selected=$(p.type==='edge'?'edgeVoice':'voices').selectedOptions[0]?.textContent;
-                return selected?name+' · '+selected:name;
-            }
-            return name;
-        }
+        function ttsMenuVoiceLabel(){const p=ttsPrimary();return p?.modelName||p?.name||'Chưa chọn model TTS';}
         function status(id){switch(id){
             case 'source':{const t=tracks[$('tracks').selectedIndex];return t?languageName(trackLanguage(t)):'Chưa có';}
             case 'translate':return $('translate').checked?languageName(targetLanguage()):'Tắt';
@@ -2230,7 +2284,8 @@
             case 'font':return $('subVisible').checked?'Bật':'Tắt';
             case 'sync':return 'Tự động';
             case 'merge':return $('mergeCue').checked?'Bật':'Tắt';
-            case 'volume':return $('videoVolumeOut').textContent+' / '+$('ttsVolumeOut').textContent;
+            case 'volume':return Math.round((videoVolume??video?.volume??1)*100)+'% / '+Math.round(ttsVolume*100)+'%';
+            case 'speed':return (preferredRate??baseVideoRate()).toFixed(2)+'× / '+preferredSpeechRate().toFixed(2)+'×';
             default:return '';
         }}
         function menuViewport(){const vv=window.visualViewport;return {left:vv?.offsetLeft||0,top:vv?.offsetTop||0,width:vv?.width||innerWidth,height:vv?.height||innerHeight};}
@@ -2268,15 +2323,15 @@
             }
             if(!choiceList.childElementCount)choiceList.append(make('small','wvEmpty','Không có lựa chọn phù hợp'));
         }
-        function show(id,remember=true){if(remember)rememberScroll();if(page==='buffer-preview'&&id!=='buffer-preview')stopBufferPreview();if(id==='buffer-preview'&&page!=='buffer-preview')cacheUI.openPreview();if(page==='services'&&id!=='services'){const manager=$('wvServiceManager');if(!manager?.closeActiveForm?.())manager?.stopTests?.();}page=id;choice=null;choiceSignature='';home.hidden=id!=='home';choices.hidden=true;back.hidden=id==='home';for(const [key,p] of Object.entries(contents))p.hidden=key!==id;title.textContent=id==='home'?'Web Voice-over':pageNames.get(id)||'Cài đặt';scroll.scrollTop=scrollPositions.get(id)||0;syncFormActions();if(id==='buffer'||id==='debug')renderMetrics();if(id==='debug-inspector')renderInspector();refresh();notifyView();}
+        function show(id,remember=true){if(remember)rememberScroll();if(page==='buffer-preview'&&id!=='buffer-preview')stopBufferPreview();if(id==='buffer-preview'&&page!=='buffer-preview')cacheUI.openPreview();if(page==='services'&&id!=='services')$('wvServiceManager')?.resetView?.();page=id;choice=null;choiceSignature='';home.hidden=id!=='home';choices.hidden=true;back.hidden=id==='home';for(const [key,p] of Object.entries(contents))p.hidden=key!==id;title.textContent=id==='home'?'Web Voice-over':pageNames.get(id)||'Cài đặt';scroll.scrollTop=scrollPositions.get(id)||0;syncFormActions();if(id==='buffer'||id==='debug')renderMetrics();if(id==='debug-inspector')renderInspector();refresh();notifyView();}
         function showChoice(el,name){rememberScroll();choice={el,name};choiceSearch.value='';choiceSignature='';home.hidden=true;for(const p of Object.values(contents))p.hidden=true;choices.hidden=false;back.hidden=false;title.textContent=name;drawChoices();scroll.scrollTop=0;syncFormActions();place();notifyView();}
-        function close(){if(!isOpen)return;stopBufferPreview();rememberScroll();const manager=$('wvServiceManager');if(!manager?.closeActiveForm?.())manager?.stopTests?.();const hadFocus=panel.contains(root.activeElement);isOpen=false;panel.hidden=true;launch.setAttribute('aria-expanded','false');choice=null;syncFormActions();if(hadFocus)launch.focus({preventScroll:true});notifyView();}
+        function close(){if(!isOpen)return;stopBufferPreview();rememberScroll();const manager=$('wvServiceManager');manager?.resetView?.();stopVoicePreviews();const hadFocus=panel.contains(root.activeElement);isOpen=false;panel.hidden=true;launch.setAttribute('aria-expanded','false');choice=null;syncFormActions();if(hadFocus)launch.focus({preventScroll:true});notifyView();}
         function open(id='home'){isOpen=true;panel.hidden=false;launch.setAttribute('aria-expanded','true');show(id,false);}
         function refresh(){
-            if(document.hidden)return;launch.dataset.active=String(enabled);tts.b.setAttribute('aria-checked',String(enabled));if(!isOpen)return;cc.b.setAttribute('aria-checked',String($('subVisible').checked));sourceCount.textContent=segments.length?segments.length.toLocaleString('vi-VN')+' cue · '+(verified?'Đã xác minh':'Chưa xác minh'):(busy?'Đang quét phụ đề…':'Chưa có phụ đề');for(const [id,r] of rows){if(id==='buffer')continue;const value=status(id);if(r.value.textContent!==value)r.value.textContent=value;}
+            if(document.hidden)return;const state=!enabled?'Đã tắt':!verified?'Chờ phụ đề':video?.paused?'Tạm dừng':active?'Đang đọc':syncRecovery?'Đang tải':lastAudioError?'Lỗi TTS':'Sẵn sàng';launch.dataset.active=String(!!(enabled&&active&&!video?.paused));launch.title='Thuyết minh · '+state;tts.value.textContent=state;tts.b.setAttribute('aria-checked',String(enabled));if(!isOpen)return;cc.b.setAttribute('aria-checked',String($('subVisible').checked));sourceCount.textContent=segments.length?segments.length.toLocaleString('vi-VN')+' cue · '+(verified?'Đã xác minh':'Chưa xác minh'):(busy?'Đang quét phụ đề…':'Chưa có phụ đề');for(const [id,r] of rows){if(id==='buffer')continue;const value=status(id);if(r.value.textContent!==value)r.value.textContent=value;}
             for(const l of links){l.container.hidden=l.el.hidden||l.el.style.display==='none';l.b.disabled=l.el.disabled;const v=l.el.selectedOptions[0]?.textContent||'Chưa chọn';if(l.value.textContent!==v)l.value.textContent=v;l.b.title=v;}
             if(!choice&&['home','buffer','buffer-preview'].includes(page))cacheUI.refresh(page);
-            if(page==='buffer'){const tr=$('translate').checked,main=tr?routeProviders(provider('primaryProvider'),provider('fallbackProvider'),$('fallbackEnabled').checked):[],ttsProviders=enabled?[ttsPrimary(),ttsFallback()].filter(Boolean):[];const retry=main.some(id=>!translationHealth(id).available)||ttsProviders.some(p=>p.type==='edge'?Date.now()<edgeCooldownUntil:p.type!=='speech'&&!serviceHealthStatus(p).available)||!!(tr&&translationError)||!!(enabled&&lastAudioError);$('providerHealth').hidden=!tr;if(tr)$('providerHealth').textContent=translationProviderStatus();$('retryProviders').hidden=!retry;}if(choice)drawChoices();syncFormActions();place();
+            if(page==='buffer'){const tr=$('translate').checked,main=tr?routeProviders(provider('primaryProvider'),provider('fallbackProvider'),$('fallbackEnabled').checked):[],ttsProviders=enabled?[ttsPrimary(),ttsFallback()].filter(Boolean):[];const retry=main.some(id=>!translationHealth(id).available)||ttsProviders.some(p=>p.type==='edge'?Date.now()<edgeCooldownUntil:p.type!=='speech'&&!serviceHealthStatus(p).available)||!!(tr&&translationError)||!!(enabled&&lastAudioError);$('providerHealth').hidden=!tr;if(tr)$('providerHealth').textContent=translationProviderStatus();$('retryProviders').hidden=!retry;}if(page==='volume')duckActual.textContent='Âm video khi đọc: '+Math.round((videoVolume??video?.volume??1)*Number(level.value))+'%';if(page==='speed')renderVideoControls();if(page==='services'&&!choice)title.textContent=$('wvServiceManager')?.viewTitle?.()||'Dịch vụ và model';if(page==='translate'){const on=$('translate').checked;for(const l of links)if(['targetLanguage','primaryProvider','fallbackProvider','contextStyle'].includes(l.el.id))l.container.hidden=!on||l.el.hidden;for(const e of translation.querySelectorAll(':scope > .wvDetailLink'))e.hidden=!on;}if(choice)drawChoices();syncFormActions();place();
         }
         function navigateBack(){if(choice){show(page);return;}if(page==='services'&&$('wvServiceManager')?.closeActiveForm?.())return;if(page!=='home')show(parentPages.get(page)||'home');else close();}
         launch.onclick=()=>{if(isOpen)close();else open();};back.onclick=navigateBack;closeButton.onclick=close;
@@ -2286,7 +2341,7 @@
         for(const name of ['pointerdown','pointerup','touchstart','touchmove','touchend','wheel'])panel.addEventListener(name,e=>e.stopPropagation(),{passive:true});
         panel.addEventListener('input',refresh);panel.addEventListener('change',refresh);panel.addEventListener('toggle',refresh,true);
         let serviceListScroll=0,serviceFormOpen=false;
-        root.addEventListener('wv-service-form',e=>{const editing=!!$('wvServiceManager')?.getFormControls?.().actions;if(editing&&!serviceFormOpen){serviceListScroll=scroll.scrollTop;scroll.scrollTop=0;}else if(!editing&&serviceFormOpen){scroll.scrollTop=serviceListScroll;}else if(editing&&e.detail?.resetScroll)scroll.scrollTop=0;serviceFormOpen=editing;syncFormActions();place();});
+        root.addEventListener('wv-service-form',e=>{const editing=!!$('wvServiceManager')?.getFormControls?.().actions;if(!editing&&e.detail?.resetScroll){scroll.scrollTop=0;}else if(editing&&!serviceFormOpen){serviceListScroll=scroll.scrollTop;scroll.scrollTop=0;}else if(!editing&&serviceFormOpen){scroll.scrollTop=serviceListScroll;}else if(editing&&e.detail?.resetScroll)scroll.scrollTop=0;serviceFormOpen=editing;syncFormActions();if(page==='services')title.textContent=$('wvServiceManager')?.viewTitle?.()||'Dịch vụ và model';place();});
         refresh();
         return {open,close,refresh,busy:()=>isOpen,currentPage:()=>choice?'choice:'+page:page};
     }
@@ -2297,8 +2352,8 @@
     function stopBufferPreview(){bufferPreviewStopper?.();}
     function cacheCueState(c){
         const translated=translations.get(translationKey(c)),useTranslation=$('translate').checked,text=useTranslation?translated:c.text;
-        const key=text&&edgeEnabled()?audioKey(c,text):null;
-        return {translated,text,ready:!useTranslation||!!translated,audio:key?audioCache.get(key):null,key};
+        const cached=text?cachedAudioForCue(c,text):null;
+        return {translated,text,ready:!useTranslation||!!translated,audio:cached?.audio||null,key:cached?.key||null};
     }
     function bufferSnapshot(){
         const useTranslation=$('translate').checked,hasAudio=enabled&&edgeEnabled();
@@ -2322,8 +2377,8 @@
         const track=make('div','wvTimelineTrack'),canvas=make('canvas'),marker=make('i','wvTimelineCursor'),previewMarker=make('i','wvTimelinePreview');canvas.width=720;canvas.height=12;canvas.setAttribute('aria-label','Bản đồ cache toàn video');track.append(canvas,marker,previewMarker);
         const range=make('input');range.type='range';range.min='0';range.step='0.1';range.setAttribute('aria-label','Vị trí xem cache');
         const rangeLabel=make('div','wvCacheLine'),rangeTime=make('span');rangeLabel.append(make('span','','Vị trí xem cache'),rangeTime);
-        const timeline=make('div','wvCacheSummary');timeline.append(make('b','','Cache toàn video'),timeHeading,track,make('div','wvCacheLegend','Xanh lá: audio · Xanh dương: bản dịch · Xám: chưa cache · Tối: không có lời thoại'),rangeLabel,range,make('small','','Vạch trắng: đang phát. Chấm vàng: vị trí xem trước. Chỉ xem cache hiện có, không tua hay tải thêm.'));
-        const open=make('button','wvAction','Cache toàn video · Xem trước');open.type='button';open.onclick=openPreview;buffer.prepend(summary,open);
+        const timeline=make('div','wvCacheSummary'),scope=make('select'),follow=make('button','wvAction','Về vị trí đang phát');scope.add(new Option('Gần vị trí phát','near'));scope.add(new Option('Toàn video','all'));timeline.append(scope,timeHeading,track,make('div','wvCacheLegend','Xanh lá: audio · Xanh dương: bản dịch · Xám: chưa cache · Tối: không có lời thoại'),rangeLabel,range,make('small','','Vạch trắng: đang phát. Chấm vàng: vị trí xem trước. Chỉ xem cache hiện có, không tua hay tải thêm.'),follow);
+        const open=make('button','wvAction','Bản đồ và xem trước cache');open.type='button';open.onclick=openPreview;buffer.prepend(summary,open);
         const view=make('div'),mode=make('select'),filter=make('select'),previewTitle=make('small'),notice=make('small'),list=make('div'),nav=make('div','wvPreviewNav'),prev=make('button','','‹ Trước'),next=make('button','','Sau ›'),pageLabel=make('small');
         mode.setAttribute('aria-label','Loại preview');filter.setAttribute('aria-label','Trạng thái cache');
         for(const [name,value] of [['Tất cả','both'],['Bản dịch','translation'],['Audio','audio']])mode.add(new Option(name,value));
@@ -2341,30 +2396,29 @@
             const state=cacheCueState(c);if(!state.audio){write(notice,'Audio không còn trong cache.');return;}
             if(lastPreviewKey===state.key){stopPreview();return;}
             stopVoicePreviews();$('wvServiceManager')?.stopTests?.();
-            previewUrl=URL.createObjectURL(state.audio.blob);const p=new Audio(previewUrl);previewAudio=p;lastPreviewKey=state.key;previewButton=button;p.volume=ttsVolume;
+            previewUrl=URL.createObjectURL(state.audio.blob);const p=new Audio(previewUrl);previewAudio=p;p.playbackRate=preferredSpeechRate();lastPreviewKey=state.key;previewButton=button;p.volume=ttsVolume;
             button.textContent='■ Dừng';write(notice,'Đang nghe audio cache · '+state.audio.duration.toFixed(1)+'s');
             const finish=message=>{if(previewAudio!==p)return;stopPreview();write(notice,message);};
             p.onended=()=>finish('Nghe thử hoàn tất');p.onerror=()=>finish('Không phát được audio cache');p.play().catch(()=>finish('Không phát được audio cache'));
         }
         function updateBar(target,s){const denom=Math.max(1,s.total),aw=s.au/denom*100+'%',tw=Math.max(0,s.tr-s.au)/denom*100+'%';if(target.a.style.width!==aw)target.a.style.width=aw;if(target.tr.style.width!==tw)target.tr.style.width=tw;}
         function selectTime(v){previewAt=clamp(Number(v)||0,0,Number.isFinite(video?.duration)?video.duration:Math.max(0,Number(v)||0));previewPage=0;previewSignature='';stopPreview();renderPosition();drawPreview(signature());}
-        range.oninput=()=>selectTime(range.value);
+        range.oninput=()=>selectTime(range.value);scope.onchange=()=>{previewAt=video?.currentTime||0;timelineSignature='';previewSignature='';renderPosition();drawTimeline(signature());drawPreview(signature());};follow.onclick=()=>selectTime(video?.currentTime||0);
+        function bounds(){const d=video?.duration||0,t=video?.currentTime||0;if(scope.value==='all')return [0,d];const a=Math.max(0,Math.floor(t/60)*60-60);return [a,Math.min(d,a+300)];}
         // The range is the only position control; the canvas is a read-only overview.
         function renderPosition(){
             const d=video?.duration,t=video?.currentTime||0,finite=Number.isFinite(d)&&d>0;write(timeNow,fmt(t));write(durationLabel,finite?fmt(d):'Live / chưa rõ');range.disabled=!finite;track.hidden=!finite;
-            const chosen=previewAt??t;write(rangeTime,fmt(chosen));if(!finite)return;
-            range.max=String(d);if(root.activeElement!==range)range.value=String(clamp(chosen,0,d));
-            marker.style.left=clamp(t/d*100,0,100)+'%';previewMarker.style.left='calc('+clamp(chosen/d*100,0,100)+'% - 2px)';
+            const [a,b]=bounds(),span=Math.max(.001,b-a),chosen=clamp(previewAt??t,a,b);write(rangeTime,fmt(chosen));if(!finite)return;write(timeNow,fmt(a));write(durationLabel,fmt(b));range.min=String(a);range.max=String(b);if(root.activeElement!==range)range.value=String(chosen);marker.style.left=clamp((t-a)/span*100,0,100)+'%';previewMarker.style.left='calc('+clamp((chosen-a)/span*100,0,100)+'% - 2px)';
         }
         function drawTimeline(sig){
-            const d=video?.duration;if(!(d>0&&Number.isFinite(d))||sig===timelineSignature)return;
+            const [start,end]=bounds(),d=end-start;sig+='|'+scope.value+'|'+start+'|'+end;if(!(d>0&&Number.isFinite(d))||sig===timelineSignature)return;
             const now=performance.now();if(timelineSignature&&now-lastDraw<1000)return;timelineSignature=sig;lastDraw=now;
             const ctx=canvas.getContext('2d');if(!ctx)return;const w=canvas.width,h=canvas.height,cached=new Uint8Array(w);
-            for(const c of sentences){const a=Math.max(0,Math.floor(c.start/d*w)),b=Math.min(w,Math.max(a+1,Math.ceil(c.end/d*w)));if(a>=w||b<=a)continue;const s=cacheCueState(c),level=s.audio?3:s.translated?2:1;for(let x=a;x<b;x++)if(level>cached[x])cached[x]=level;}
+            for(const c of sentences){const a=Math.max(0,Math.floor((c.start-start)/d*w)),b=Math.min(w,Math.ceil((c.end-start)/d*w));if(a>=w||b<=a)continue;const s=cacheCueState(c),level=s.audio?3:s.translated?2:1;for(let x=a;x<b;x++)if(level>cached[x])cached[x]=level;}
             const colors=['#252525','#484848','#6299db','#66bb8a'];for(let a=0;a<w;){let b=a+1;while(b<w&&cached[b]===cached[a])b++;ctx.fillStyle=colors[cached[a]];ctx.fillRect(a,0,b-a,h);a=b;}
         }
         function drawPreview(signature){
-            const t=previewAt??video?.currentTime??0,start=cueStart(t),end=Math.min(sentences.length,start+bufferConfig.bufferMax);
+            const [a,b]=bounds(),t=clamp(previewAt??video?.currentTime??0,a,b),start=cueStart(t),end=Math.min(sentences.length,start+bufferConfig.bufferMax);
             const sig=[signature,start,end,mode.value,filter.value,previewPage,!!video?.paused,enabled].join('|');if(sig===previewSignature)return;previewSignature=sig;
             const data=[];for(let i=start;i<end;i++){const c=sentences[i],s=cacheCueState(c),ready=mode.value==='audio'?!!s.audio:mode.value==='translation'?!!s.translated:(s.ready&&(!edgeEnabled()||!!s.audio));if(filter.value!=='all'&&(filter.value==='ready')!==ready)continue;data.push({c,s,i});}
             const pages=Math.max(1,Math.ceil(data.length/10));previewPage=Math.min(previewPage,pages-1);
@@ -2374,13 +2428,13 @@
             for(const {c,s,i} of data.slice(previewPage*10,previewPage*10+10)){
                 const item=make('div','wvPreviewItem'),head=make('div','wvCacheLine'),status=make('span','',s.audio?'Audio '+s.audio.duration.toFixed(1)+'s':s.translated?'Đã dịch':$('translate').checked?'Chưa dịch':'Câu gốc');head.append(make('span','','#'+(i+1)+' · '+fmt(c.start)+' – '+fmt(c.end)),status);item.append(head);
                 if(mode.value!=='audio')item.append(make('small','',c.text));item.append(make('p','',mode.value==='audio'?(s.text||'Chưa có bản dịch'):(s.translated||($('translate').checked?'Chưa có bản dịch':c.text))));if(mode.value==='both'&&s.audio&&s.text!==s.translated&&s.translated)item.append(make('small','','Audio đọc: '+s.text));
-                if(mode.value!=='translation'){if(s.audio){const btn=make('button','',lastPreviewKey===s.key?'■ Dừng':'▶ Nghe');btn.type='button';btn.disabled=enabled&&!video?.paused;btn.onclick=()=>playPreview(c,btn);if(lastPreviewKey===s.key)previewButton=btn;item.append(btn,make('small','',s.audio.provider||'Audio cache'));}else item.append(make('small','',edgeEnabled()?'Chưa có audio':'Web Speech không lưu audio'));}
+                if(mode.value!=='translation'){if(s.audio){const btn=make('button','',lastPreviewKey===s.key?'■ Dừng':'▶ Nghe');btn.type='button';btn.disabled=enabled&&!video?.paused;btn.onclick=()=>playPreview(c,btn);if(lastPreviewKey===s.key)previewButton=btn;item.append(btn,make('small','',s.audio.modelName||s.audio.provider||'Audio cache'));}else item.append(make('small','',edgeEnabled()?'Chưa có audio':'Web Speech không lưu audio'));}
                 list.append(item);
             }
             if(!data.length)list.append(make('small','','Không có cue phù hợp tại vị trí này.'));
             prev.disabled=previewPage===0;next.disabled=previewPage+1>=pages;write(pageLabel,(previewPage+1)+' / '+pages);
         }
-        function signature(){return [translationCacheRevision,translationEpoch,translations.size,audioGenerated,audioCache.size,audioEpoch,bufferConfig.bufferMax,$('translate').checked,$('engine').value,video?.duration,verified?.key].join('|');}
+        function signature(){return [translationCacheRevision,translationEpoch,translations.size,audioGenerated,audioCache.size,audioEpoch,bufferConfig.bufferMax,$('translate').checked,ttsPrimary()?.id,ttsPrimary()?.voice,ttsPrimary()?.prompts?.tts,ttsFallback()?.id,ttsFallback()?.voice,ttsFallback()?.prompts?.tts,video?.duration,verified?.key].join('|');}
         mode.onchange=filter.onchange=()=>{previewPage=0;previewSignature='';stopPreview();drawPreview(signature());};
         prev.onclick=()=>{previewPage=Math.max(0,previewPage-1);previewSignature='';stopPreview();drawPreview(signature());};
         next.onclick=()=>{previewPage++;previewSignature='';stopPreview();drawPreview(signature());};
@@ -2475,10 +2529,10 @@
         const dp=pane(4), inspectorPanel=$('inspectList').closest('details');inspectorPanel.open=true;dp.prepend(inspectorPanel);dp.querySelector('details:nth-child(2)')?.removeAttribute('open');
         const bp=pane(3);
         const cfgPanel=document.createElement('details');cfgPanel.open=true;cfgPanel.innerHTML='<summary>Cài đặt buffer</summary>';bp.append(cfgPanel);
-        const configFields=[['batchMax','Batch (cue)',1,15],['bufferMax','Tải trước tối đa (cue)',1,600],['audioMB','Giới hạn audio RAM (MB)',32,256]];
+        const configFields=[['batchMax','Batch (cue)',1,15],['bufferMax','Tải trước tối đa (cue)',1,600],['audioParallel','Request TTS đồng thời',1,16],['audioMB','Giới hạn cache audio (MB)',32,256]];
         const cfgGrid=document.createElement('div');cfgGrid.className='compactGrid';cfgPanel.append(cfgGrid);
         for(const [id,label,min,max] of configFields){const l=document.createElement('label');l.textContent=label;const e=document.createElement('input');Object.assign(e,{id,type:'number',min,max,step:1,defaultValue:bufferDefaults[id],value:bufferConfig[id]});l.append(e);cfgGrid.append(l);}
-        function saveBuffer(){for(const [id,,min,max] of configFields){const e=$(id);bufferConfig[id]=clamp(e.value!==''&&Number.isFinite(+e.value)?Math.round(+e.value):bufferDefaults[id],min,max);}normalizeBuffer();while(audioBytes>cacheLimit()&&audioCache.size){const k=audioCache.keys().next().value;audioBytes-=audioCache.get(k).blob.size;audioCache.delete(k);}for(const [id] of configFields)$(id).value=bufferConfig[id];bufferEnd=-1;nextTranslation=nextAudio=nextMetrics=0;try{localStorage.setItem('bili-ai-buffer-unified',JSON.stringify({batchMax:bufferConfig.batchMax,bufferMax:bufferConfig.bufferMax,audioMB:bufferConfig.audioMB}));}catch{status('Không lưu được cài đặt');}wake();}
+        function saveBuffer(){for(const [id,,min,max] of configFields){const e=$(id);bufferConfig[id]=clamp(e.value!==''&&Number.isFinite(+e.value)?Math.round(+e.value):bufferDefaults[id],min,max);}normalizeBuffer();while(audioBytes>cacheLimit()&&audioCache.size){const k=audioCache.keys().next().value;audioBytes-=audioCache.get(k).blob.size;audioCache.delete(k);}for(const [id] of configFields)$(id).value=bufferConfig[id];bufferEnd=-1;nextTranslation=nextAudio=nextMetrics=0;try{localStorage.setItem('bili-ai-buffer-unified',JSON.stringify({batchMax:bufferConfig.batchMax,bufferMax:bufferConfig.bufferMax,audioMB:bufferConfig.audioMB,audioParallel:bufferConfig.audioParallel}));}catch{status('Không lưu được cài đặt');}wake();}
         for(const [id] of configFields)$(id).onchange=()=>saveBuffer(id);saveBuffer();
         const resetCfg=document.createElement('button');resetCfg.textContent='Mặc định';resetCfg.onclick=()=>{for(const [id] of configFields)$(id).value=bufferDefaults[id];saveBuffer();};cfgPanel.append(resetCfg);
         const style=document.createElement('style');style.textContent=`section{width:420px;max-height:calc(100vh - 40px);overflow:hidden;display:flex;flex-direction:column;padding:9px;font-size:12px}header,.tabbar{flex:none}.tabbar{display:grid;grid-template-columns:repeat(3,1fr);position:sticky;top:0;background:#181818;z-index:2;margin:5px 0}#body{min-height:0;overflow:hidden;display:flex;flex-direction:column}.tabpane{min-height:0;overflow:auto;overscroll-behavior:contain}.group{padding:6px;margin:4px 0}.group label,[data-pane="5"] label{margin:3px 0}button,select,input{padding:3px;font-size:12px}select{margin:2px 0}small{margin:3px 0}details{margin:3px 0;padding:4px}#captionPreview{height:78px;margin:4px 0}.compactGrid,.pair{display:grid;grid-template-columns:1fr 1fr;gap:4px 8px}.compactGrid label{display:flex;flex-direction:column;gap:2px}.compactGrid input{width:100%;box-sizing:border-box}.metric{padding:5px}.metrics{gap:4px;margin:4px 0}.metric strong{font-size:12px}#status{flex:none;max-height:32px;overflow:hidden}input[type=range]{max-width:100px}input[type=number]{max-width:90px}textarea{max-height:100px}#inspectSummary{max-height:130px;overflow:auto}section.collapsed{width:max-content}`;root.append(style);
@@ -2507,7 +2561,7 @@
         const debugToggle=document.createElement('label');debugToggle.innerHTML='<span>Ghi debug chi tiết</span><input id="debugCapture" type="checkbox">';pane(4).prepend(debugToggle);$('debugCapture').checked=debugCaptureEnabled();$('debugCapture').onchange=()=>setDebugCapture($('debugCapture').checked);
         const debugHelp=document.createElement('small');debugHelp.textContent='Mặc định tắt ghi chi tiết để giảm xử lý nền. Chỉ bật khi cần kiểm tra lỗi; tắt sẽ xóa lịch sử đã ghi.';debugToggle.after(debugHelp);
         const providerState=document.createElement('small');providerState.id='providerHealth';providerState.className='wvBufferSummary';pane(3).append(providerState);
-        const retryProviders=document.createElement('button');retryProviders.id='retryProviders';retryProviders.textContent='Thử lại dịch vụ';retryProviders.onclick=()=>{resetServiceHealth();edgeCooldownUntil=0;nextTranslation=nextAudio=nextMetrics=0;providerState.textContent=translationProviderStatus();wake();};pane(3).append(retryProviders);
+        const retryProviders=document.createElement('button');retryProviders.id='retryProviders';retryProviders.textContent='Thử lại dịch vụ';retryProviders.onclick=()=>{resetServiceHealth();retryTranslationProviders();edgeCooldownUntil=0;nextTranslation=nextAudio=nextMetrics=0;providerState.textContent=translationProviderStatus();wake();};pane(3).append(retryProviders);
         const backgroundHelp=document.createElement('small');backgroundHelp.className='wvBufferSummary';backgroundHelp.textContent='Tiếp tục dịch và đọc khi trang ở nền nếu video vẫn phát. Khi video tạm dừng, tải trước chỉ giữ trong giới hạn buffer.';pane(3).append(backgroundHelp);
         const promptFields={single:'promptSingle',batch:'promptBatch'};
         const fillPrompts=()=>{for(const [k,id] of Object.entries(promptFields))$(id).value=prompts[k];};fillPrompts();
@@ -2522,7 +2576,7 @@
 
         $('fallbackEnabled').onchange=()=>{invalidateTranslation();stop();reposition();wake();};$('translate').onchange=()=>{invalidateTranslation();stop();reposition();$('voices').value='';loadVoices();applyOverlayStyle();wake();};$('skipMusic').onchange=()=>{if(segments.length)rebuildSpeech();};$('load').onclick=analyze;$('tracks').onchange=()=>loadTrack(Number($('tracks').value));$('ttsToggle').onclick=()=>setTtsEnabled(!enabled);$('export').onclick=()=>{if(segments.length)download('subtitle.json',JSON.stringify(segments,null,2),false);};
         // Persist controls previously missing storage; existing handlers remain intact.
-        for(const [id,title,anchor] of [['primaryProvider','Dịch chính',$('fallbackEnabled')],['fallbackProvider','Fallback',$('fallbackEnabled')]]){const label=document.createElement('label');label.textContent=title;const sel=document.createElement('select');sel.id=id;sel.innerHTML='<option value="index">Index 35B</option><option value="index9">Index 9B</option>'+'<option value="stv">Sáng Tác Việt</option>';try{const saved=localStorage.getItem('bili-ai-'+id);sel.value=['index','index9','stv'].includes(saved)?saved:(saved==='vp'||id==='fallbackProvider')?'stv':'index';}catch{}label.append(sel);anchor.closest('label').before(label);sel.onchange=()=>{try{localStorage.setItem('bili-ai-'+id,sel.value);}catch{}invalidateTranslation();stop();reposition();wake();};}
+        for(const [id,title,anchor] of [['primaryProvider','Dịch chính',$('fallbackEnabled')],['fallbackProvider','Fallback',$('fallbackEnabled')]]){const label=document.createElement('label');label.textContent=title;const sel=document.createElement('select');sel.id=id;sel.innerHTML='<option value="index">Index 35B</option><option value="index9">Index 9B</option>'+'<option value="stv">Sáng Tác Việt</option>';try{const saved=localStorage.getItem('bili-ai-'+id);sel.value=['index','index9','stv'].includes(saved)?saved:(saved==='vp'||id==='fallbackProvider')?'stv':'index';}catch{}label.append(sel);anchor.closest('label').before(label);sel.onchange=()=>{if(id==='fallbackProvider'){$('fallbackEnabled').checked=!!sel.value;try{localStorage.setItem('bili-ai-fallbackEnabled',String(!!sel.value));}catch{}}try{localStorage.setItem('bili-ai-'+id,sel.value);}catch{}invalidateTranslation();stop();reposition();wake();};}
         for(const id of ['engine','edgeVoice','speechFallback','translate','api','fallbackEnabled']){const el=$(id);try{const v=localStorage.getItem('bili-ai-'+id)??(id==='fallbackEnabled'?localStorage.getItem('bili-ai-stvEnabled'):null);if(v!==null){if(el.type==='checkbox')el.checked=v==='true';else if([...el.options].some(o=>o.value===v))el.value=v;}}catch{}el.addEventListener('change',()=>{try{localStorage.setItem('bili-ai-'+id,el.type==='checkbox'?String(el.checked):el.value);}catch{status('Không lưu được cài đặt');}});}
         $('voices').addEventListener('change',()=>{try{localStorage.setItem('bili-ai-voice-'+voiceLanguage(),$('voices').value);}catch{}});
         for(const id of ['contextAuto','contextPrev','contextNext','contextStyle'])$(id).addEventListener('change',applyContext);
