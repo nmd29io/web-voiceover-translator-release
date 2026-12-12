@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web Voice-over Translator (Preview)
 // @namespace    https://github.com/nmd29io/web-voiceover-translator
-// @version      0.1.57
+// @version      0.1.58
 // @author       nmd29io
 // @description  Subtitle translation and synchronized voice-over for web videos.
 // @homepageURL  https://github.com/nmd29io/web-voiceover-translator-release
@@ -36,7 +36,7 @@
 
 (function () {
     'use strict';
-    const VERSION = '0.1.57';
+    const VERSION = '0.1.58';
 
     // With @grant, the script runs in an isolated sandbox.
     // Use unsafeWindow to access page data and hook fetch/XHR.
@@ -2030,10 +2030,66 @@
         const context=await asrAudioContext(p,blob,signal);
         const result=await requestServiceData(p,'asr',context,signal);asrCheck(signal);return asrTimestampCues(result,from,to,p.requests?.asr?.timeUnit);
     }
-    async function asrTranscribe(pcm,chunk,providers,checkpoint,signal,report,save){
-        const size=chunk*16000,total=Math.ceil(pcm.length/size),cues=checkpoint?.cues?.slice()||[];
+    // VAD only selects boundaries: never discard audio or compress its timeline.
+    const asrVadVersion='silero-v5-ort-1.20.1-boundary-v1';
+    let asrOrtPromise=null;
+    async function asrLoadOrt(){
+        if(!asrOrtPromise)asrOrtPromise=(async()=>{
+            const runtime=await import('https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.wasm.min.mjs');
+            runtime.env.wasm.numThreads=1;runtime.env.wasm.proxy=false;
+            runtime.env.wasm.wasmPaths='https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/';
+            return runtime;
+        })().catch(e=>{asrOrtPromise=null;throw e;});
+        return asrOrtPromise;
+    }
+    function asrRmsScores(pcm){
+        const scores=new Float32Array(Math.ceil(pcm.length/512));
+        for(let i=0;i<scores.length;i++){const from=i*512,to=Math.min(pcm.length,from+512);let energy=0;for(let j=from;j<to;j++)energy+=pcm[j]*pcm[j];scores[i]=Math.sqrt(energy/(to-from))>=0.012?1:0;}
+        return scores;
+    }
+    async function asrSileroScores(pcm,signal,report,load=asrLoadOrt){
+        asrCheck(signal);report('Đang tải Silero VAD / WASM…');
+        const ort=await load();asrCheck(signal);
+        const session=await ort.InferenceSession.create('https://cdn.jsdelivr.net/npm/@ricky0123/vad-web@0.0.24/dist/silero_vad_v5.onnx',{executionProviders:['wasm']});
+        try{
+            asrCheck(signal);const scores=new Float32Array(Math.ceil(pcm.length/512));let state=new ort.Tensor('float32',new Float32Array(256),[2,1,128]);
+            const sr=new ort.Tensor('int64',BigInt64Array.of(16000n),[]);
+            try{
+                for(let i=0;i<scores.length;i++){
+                    asrCheck(signal);const frame=new Float32Array(512);frame.set(pcm.subarray(i*512,(i+1)*512));
+                    const input=new ort.Tensor('float32',frame,[1,512]);let output;
+                    try{output=await session.run({input,state,sr});asrCheck(signal);scores[i]=output.output.data[0];if(!Number.isFinite(scores[i]))throw Error('Silero trả xác suất không hợp lệ');state.dispose?.();state=output.stateN;output.stateN=null;}
+                    finally{input.dispose?.();output?.output?.dispose?.();output?.stateN?.dispose?.();}
+                    if(i%64===0){report('Silero VAD '+Math.floor(100*i/Math.max(1,scores.length))+'%');await new Promise(resolve=>setTimeout(resolve,0));}
+                }
+                return scores;
+            }finally{state.dispose?.();sr.dispose?.();}
+        }finally{await session.release();}
+    }
+    function asrPlanChunks(samples,seconds,scores=null){
+        const size=Math.max(1,Math.round(seconds*16000)),chunks=[];
+        let from=0;while(from<samples){
+            let to=Math.min(samples,from+size);
+            if(scores&&to<samples){
+                // Prefer a >= 320 ms quiet run in the final 20% of each chunk.
+                const min=Math.ceil((from+size*0.8)/512),max=Math.floor(to/512);
+                let best=0,run=0;
+                for(let i=min;i<max;i++){if(scores[i]<0.35){run++;if(run>=10)best=(i-4)*512;}else run=0;}
+                if(best>from&&best<=to)to=best;
+            }
+            chunks.push({from,to});from=to;
+        }return chunks;
+    }
+    async function asrVadPlan(pcm,chunk,mode,signal,report){
+        if(mode==='off')return asrPlanChunks(pcm.length,chunk);
+        if(mode==='rms'){asrCheck(signal);return asrPlanChunks(pcm.length,chunk,asrRmsScores(pcm));}
+        try{return asrPlanChunks(pcm.length,chunk,await asrSileroScores(pcm,signal,report));}
+        catch(e){asrCheck(signal);throw Error('Silero VAD không chạy được: '+String(e.message||e)+' · Chọn RMS hoặc Tắt trong Buffer');}
+    }
+    async function asrTranscribe(pcm,chunk,providers,checkpoint,signal,report,save,plan=null){
+        const chunks=plan||asrPlanChunks(pcm.length,chunk),total=chunks.length,cues=checkpoint?.cues?.slice()||[];
         for(let i=checkpoint?.next||0;i<total;i++){
-            asrCheck(signal);const from=i*size,to=Math.min(pcm.length,from+size),blob=asrWav(pcm.subarray(from,to));let result,lastError;
+            asrCheck(signal);const {from,to}=chunks[i],blob=asrWav(pcm.subarray(from,to));let result,lastError;
             for(const p of providers){asrCheck(signal);try{report('ASR '+(i+1)+'/'+total+' · '+p.displayName);result=await asrRequestSegment(p,blob,from,to,signal);break;}catch(e){asrCheck(signal);lastError=Error(serviceRedact(e.message||String(e),p));}}
             if(!result)throw lastError||Error('Chưa chọn model ASR');cues.push(...result);await save({next:i+1,cues});
         }return cues;
@@ -2044,6 +2100,7 @@
     function cancelAsr(clear=false){asrJob?.controller.abort();if(clear)asrGeneratedTrack=null;}
     function asrReport(text){for(const id of ['wvAsrStatus','wvAsrBufferStatus']){const out=$?.(id);if(out)out.textContent=text;}}
     function asrChunkSeconds(){try{return Math.max(15,Math.min(120,Number(localStorage.getItem('wv-asr-chunk'))||30));}catch{return 30;}}
+    function asrVadMode(){try{const mode=localStorage.getItem('wv-asr-vad');return ['off','rms','silero'].includes(mode)?mode:'off';}catch{return 'off';}}
     function refreshAsrOptions(change){
         const models=serviceProviders('asr').filter(p=>p.requests?.asr);
         for(const [id,key] of [['wvAsrPrimary','wv-asr-primary'],['wvAsrFallback','wv-asr-fallback']]){
@@ -2062,10 +2119,10 @@
         try{
             const primary=serviceProviderFor($('wvAsrPrimary').value),fallback=serviceProviderFor($('wvAsrFallback').value);
             if(primary?.kind!=='asr'||!primary.requests?.asr)throw Error('Chọn model ASR chính');
-            const providers=[primary,...(fallback?.kind==='asr'&&fallback.requests?.asr&&fallback.id!==primary.id?[fallback]:[])],chunk=asrChunkSeconds();
+            const providers=[primary,...(fallback?.kind==='asr'&&fallback.requests?.asr&&fallback.id!==primary.id?[fallback]:[])],chunk=asrChunkSeconds(),vad=asrVadMode();
             const info=mediaInfo?.key===key?mediaInfo:await siteAdapter.getMedia(valid);check();
             if(!Number.isFinite(info.duration)||info.duration<=0||info.duration>ASR_MAX_SECONDS)throw Error('ASR thử nghiệm: tối đa 10 phút');
-            const sourceKey=asrSourceKey(info),signature=JSON.stringify([sourceKey,'api-v1',providers.map(p=>[p.id,p.revision]),chunk,info.duration]);
+            const sourceKey=asrSourceKey(info),signature=JSON.stringify([sourceKey,'api-v1',providers.map(p=>[p.id,p.revision]),chunk,info.duration,...(vad==='off'?[]:[vad,asrVadVersion])]);
             let checkpoint=await asrCacheAccess('progress');check();if(checkpoint?.signature!==signature)checkpoint=null;
             let cues=checkpoint?.complete?checkpoint.cues:null;
             if(!cues){
@@ -2074,8 +2131,13 @@
                 if(!blob){report('Đang tìm audio nguồn…');const source=await asrResolveAudio(info,signal);check();blob=await asrDownloadAudio(source,signal,(n,total)=>report('Tải audio '+(n/1048576).toFixed(1)+' MiB'));check();await asrCacheAccess('audio',{key:sourceKey,blob});}
                 check();report('Đang giải mã PCM 16 kHz…');const pcm=await asrDecodeAudio(blob,signal);check();
                 if(checkpoint?.samples!==pcm.length)checkpoint=null;
-                const save=async data=>{check();await asrCacheAccess('progress',{signature,samples:pcm.length,...data});};
-                cues=await asrTranscribe(pcm,chunk,providers,checkpoint,signal,report,save);check();
+                let plan=checkpoint?.plan;
+                if(!Array.isArray(plan)||!plan.length||plan[0].from!==0||plan.at(-1).to!==pcm.length||plan.some((x,i)=>!Number.isInteger(x.from)||!Number.isInteger(x.to)||x.to<=x.from||x.from!==(i?plan[i-1].to:0))){
+                    if(vad!=='off')checkpoint=null;
+                    plan=await asrVadPlan(pcm,chunk,vad,signal,report);check();
+                }
+                const save=async data=>{check();await asrCacheAccess('progress',{signature,samples:pcm.length,plan,...data});};
+                cues=await asrTranscribe(pcm,chunk,providers,checkpoint,signal,report,save,plan);check();
                 await asrCacheAccess('progress',{signature,samples:pcm.length,cues,complete:true});
             }
             check();if(!cues.length)throw Error('Không có lời nói có timestamp hợp lệ');
@@ -2758,9 +2820,12 @@
         const applySource=make('button','wvAction','Áp dụng nguồn');source.append(applySource);
         const asrBufferStatus=make('small');asrBufferStatus.id='wvAsrBufferStatus';buffer.prepend(asrBufferStatus);
         const asrConfig=make('label','','ASR: giây mỗi đoạn');const chunk=make('input');chunk.id='wvAsrChunk';Object.assign(chunk,{type:'number',min:15,max:120,step:15,value:asrChunkSeconds()});asrConfig.append(chunk);contents['buffer-config'].prepend(asrConfig);
+        const vadLabel=make('label','','VAD: điểm cắt audio'),vadSelect=make('select');vadSelect.id='wvAsrVad';for(const [id,name] of [['off','Tắt · Đoạn cố định'],['rms','RMS · Khoảng lặng'],['silero','Silero VAD · WASM (thử nghiệm)']])vadSelect.add(new Option(name,id));vadSelect.value=asrVadMode();vadLabel.append(vadSelect);asrConfig.after(vadLabel);
+        const vadNote=make('small','','Silero tải model khi bắt đầu ASR; không dùng microphone. Lỗi WASM: tự chọn RMS hoặc Tắt.');vadLabel.after(vadNote);
+        vadSelect.onchange=()=>{try{localStorage.setItem('wv-asr-vad',vadSelect.value);}catch{}cancelAsr();asrReport('Đã đổi VAD; nhấn Bắt đầu để tạo phụ đề mới');};
         chunk.onchange=()=>{chunk.value=String(Math.max(15,Math.min(120,Number(chunk.value)||30)));try{localStorage.setItem('wv-asr-chunk',chunk.value);}catch{}cancelAsr();};
         refreshSubtitleApiOptions();refreshAsrOptions();
-        function sourceFields(){const mode=sourceMode.value;subtitleApiSelect.hidden=mode!=='api';subtitleApiLabel.hidden=mode!=='api';asrMain.hidden=asrBackup.hidden=mode!=='asr';asrMainLabel.hidden=asrBackupLabel.hidden=asrActions.hidden=mode!=='asr';$('tracks').hidden=mode!=='soft';$('load').hidden=mode==='asr';asrConfig.hidden=subtitleSourceMode!=='asr';asrBufferStatus.hidden=subtitleSourceMode!=='asr';asrStart.disabled=!!asrJob||subtitleSourceMode!=='asr'||mode!==subtitleSourceMode||!asrMain.value;asrCancel.disabled=!asrJob;}
+        function sourceFields(){const mode=sourceMode.value;subtitleApiSelect.hidden=mode!=='api';subtitleApiLabel.hidden=mode!=='api';asrMain.hidden=asrBackup.hidden=mode!=='asr';asrMainLabel.hidden=asrBackupLabel.hidden=asrActions.hidden=mode!=='asr';$('tracks').hidden=mode!=='soft';$('load').hidden=mode==='asr';asrConfig.hidden=vadLabel.hidden=vadNote.hidden=subtitleSourceMode!=='asr';asrBufferStatus.hidden=subtitleSourceMode!=='asr';asrStart.disabled=!!asrJob||subtitleSourceMode!=='asr'||mode!==subtitleSourceMode||!asrMain.value;asrCancel.disabled=!asrJob;}
         sourceMode.onchange=sourceFields;
         applySource.onclick=()=>{applySubtitleSource(sourceMode.value);sourceFields();refresh();};
         asrStart.onclick=()=>startAsr();asrCancel.onclick=()=>cancelAsr();
@@ -2794,7 +2859,7 @@
         parentPages.set('buffer-preview','buffer');pageNames.set('buffer-preview','Xem trước cache');
         for(const d of detailsPages){const l=row(contents[d.parent],d.title,null,()=>{if(d.id==='services')parentPages.set('services',d.parent);show(d.id);});l.b.classList.add('wvDetailLink');}
 
-        const selectNames={wvSubtitleSource:'Loại nguồn',wvSubtitleProvider:'Model Subtitle API',wvAsrPrimary:'Model ASR chính',wvAsrFallback:'Model ASR dự phòng',sourceLanguage:'Ngôn ngữ nguồn',targetLanguage:'Dịch sang',videoRate:'Tốc độ mặc định',contextPrev:'Câu trước',contextNext:'Câu sau',tracks:'Phụ đề',engine:'Model chính',ttsFallbackProvider:'Model dự phòng',edgeVoice:'Giọng Edge (tự động)',voices:'Giọng Web Speech (tự động)',primaryProvider:'Model chính',fallbackProvider:'Model dự phòng',subFont:'Font',subWeight:'Kiểu chữ',subMode:'Ngôn ngữ phụ đề',contextStyle:'Phong cách dịch'};
+        const selectNames={wvAsrVad:'VAD',wvSubtitleSource:'Loại nguồn',wvSubtitleProvider:'Model Subtitle API',wvAsrPrimary:'Model ASR chính',wvAsrFallback:'Model ASR dự phòng',sourceLanguage:'Ngôn ngữ nguồn',targetLanguage:'Dịch sang',videoRate:'Tốc độ mặc định',contextPrev:'Câu trước',contextNext:'Câu sau',tracks:'Phụ đề',engine:'Model chính',ttsFallbackProvider:'Model dự phòng',edgeVoice:'Giọng Edge (tự động)',voices:'Giọng Web Speech (tự động)',primaryProvider:'Model chính',fallbackProvider:'Model dự phòng',subFont:'Font',subWeight:'Kiểu chữ',subMode:'Ngôn ngữ phụ đề',contextStyle:'Phong cách dịch'};
         for(const [id,name] of Object.entries(selectNames)){const el=$(id);if(!el||!el.closest('.wvPage'))continue;const container=make('div'),lab=el.closest('label');if(lab&&lab.contains(el)&&lab.querySelectorAll('input,select,textarea').length===1){lab.replaceChildren(el,container);lab.classList.add('wvSelectLabel');}else el.after(container);const l=row(container,name,null,()=>showChoice(el,name));l.b.classList.add('wvChoiceLink');if(id==='tracks')l.b.classList.add('wvTrackChoice');el.classList.add('wvChoiceSource');links.push({el,container,...l});}
         function ttsMenuVoiceLabel(){return ttsVoiceLabel(ttsPrimary());}
         function status(id){switch(id){
