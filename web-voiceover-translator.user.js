@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web Voice-over Translator (Preview)
 // @namespace    https://github.com/nmd29io/web-voiceover-translator
-// @version      0.1.54
+// @version      0.1.57
 // @author       nmd29io
 // @description  Subtitle translation and synchronized voice-over for web videos.
 // @homepageURL  https://github.com/nmd29io/web-voiceover-translator-release
@@ -36,7 +36,7 @@
 
 (function () {
     'use strict';
-    const VERSION = '0.1.54';
+    const VERSION = '0.1.57';
 
     // With @grant, the script runs in an isolated sandbox.
     // Use unsafeWindow to access page data and hook fetch/XHR.
@@ -837,14 +837,14 @@
     }
     function serviceUrl(value){const u=new URL(String(value).trim());if(u.username||u.password||u.hash)throw Error('URL không được chứa tài khoản hoặc fragment');if(u.protocol!=='https:'&&!(u.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(u.hostname)))throw Error('Dùng HTTPS hoặc HTTP localhost');return u;}
     function serviceTemplate(value,vars){
-        if(typeof value==='string'){const token=value.match(/^\{\{([A-Za-z]+)\}\}$/);if(token&&Object.hasOwn(vars,token[1]))return vars[token[1]];return value.replace(/\{\{([A-Za-z]+)\}\}/g,(all,key)=>Object.hasOwn(vars,key)?String(vars[key]):all);}
+        if(typeof value==='string'){const token=value.match(/^\{\{([A-Za-z][A-Za-z0-9]*)\}\}$/);if(token&&Object.hasOwn(vars,token[1]))return vars[token[1]];return value.replace(/\{\{([A-Za-z][A-Za-z0-9]*)\}\}/g,(all,key)=>Object.hasOwn(vars,key)?String(vars[key]):all);}
         if(Array.isArray(value))return value.map(x=>serviceTemplate(x,vars));
         if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).map(([k,v])=>[k,serviceTemplate(v,vars)]));return value;
     }
     function serviceJson(value,label){if(typeof value==='string'){try{return JSON.parse(value);}catch{throw Error(label+' không phải JSON hợp lệ');}}return value;}
     function serviceEndpoint(p,kind,vars={}){
         const raw=String(p.endpoint||'').trim();if(!raw)throw Error('Chưa nhập API endpoint');
-        const interpolated=raw.replace(/\{\{([A-Za-z]+)\}\}/g,(all,k)=>Object.hasOwn(vars,k)?encodeURIComponent(String(vars[k]??'')):all);
+        const interpolated=raw.replace(/\{\{([A-Za-z][A-Za-z0-9]*)\}\}/g,(all,k)=>Object.hasOwn(vars,k)?encodeURIComponent(String(vars[k]??'')):all);
         const u=serviceUrl(interpolated),type=p.type||'openai';
         let path=u.pathname.replace(/\/+$/,'');
         if(type==='openai'){
@@ -862,6 +862,11 @@
     function serviceProxyUrl(p,url){if(!p.proxy)return url;if(!String(p.proxy).includes('{{url}}'))throw Error('Proxy cần chứa {{url}} để nhận URL đích');return serviceUrl(String(p.proxy).replace(/\{\{url\}\}/g,encodeURIComponent(url))).href;}
     function serviceLanguage(kind,p){if(p.language)return p.language;try{return kind==='tts'?voiceLanguage():targetLanguage();}catch{return 'vi';}}
     function isGemini38Tts(p){return p?.type==='gemini'&&/^gemini-3\.8-flash(?:-lite)?-tts$/.test(String(p.model||'').replace(/^models\//,''));}
+    function serviceAudioFilename(context){
+        const audio=context.audioFile,mime=String(audio?.type||'').split(';')[0].toLowerCase(),ext=({'audio/mpeg':'mp3','audio/mp3':'mp3','audio/wav':'wav','audio/x-wav':'wav','audio/mp4':'m4a','audio/aac':'aac','audio/ogg':'ogg','audio/webm':'webm','audio/flac':'flac','audio/x-flac':'flac'})[mime]||'bin';
+        const name=String(context.audioFilename||audio?.name||'').split(/[\\/]/).pop().replace(/[\x00-\x1f\x7f]/g,'').slice(0,200);
+        return name||'audio.'+ext;
+    }
     function serviceBuildRequest(p,kind,text,key='',context={}){
         const android=p.type==='android',aux=['voices','models','status'].includes(kind),extra=!['translation','tts'].includes(kind),spec=p.requests?.[kind];
         if(android){
@@ -931,13 +936,23 @@
         if(kind==='asr'){
             if(method==='GET')throw Error('ASR yêu cầu upload POST/PUT/PATCH');
             const audio=context.audioFile,bodyType=spec?.bodyType||'multipart';if(!(audio instanceof Blob)||!audio.size)throw Error('Thiếu audio ASR');
-            if(bodyType==='multipart'){const form=new FormData();for(const [k,v] of Object.entries(body||{})){if(v==='{{audioFile}}')form.append(k,audio,'audio.wav');else if(v!==null&&v!==undefined)form.append(k,String(v));}if(!Object.values(body||{}).includes('{{audioFile}}'))throw Error('Multipart ASR thiếu {{audioFile}}');for(const k of Object.keys(headers))if(k.toLowerCase()==='content-type')delete headers[k];data=form;}
-            else if(bodyType==='binary'){for(const k of Object.keys(headers))if(k.toLowerCase()==='content-type')delete headers[k];headers['Content-Type']='audio/wav';data=audio;}
+            if(bodyType==='multipart'){const form=new FormData();for(const [k,v] of Object.entries(body||{})){if(v==='{{audioFile}}')form.append(k,audio,serviceAudioFilename(context));else if(v!==null&&v!==undefined)form.append(k,String(v));}if(!Object.values(body||{}).includes('{{audioFile}}'))throw Error('Multipart ASR thiếu {{audioFile}}');for(const k of Object.keys(headers))if(k.toLowerCase()==='content-type')delete headers[k];data=form;}
+            else if(bodyType==='binary'){for(const k of Object.keys(headers))if(k.toLowerCase()==='content-type')delete headers[k];headers['Content-Type']=audio.type||'application/octet-stream';data=audio;}
             else{if(!context.audioBase64)throw Error('Thiếu audio base64');body=serviceTemplate(body,{audioBase64:context.audioBase64});data=JSON.stringify(body);}
         }
         return {url:serviceProxyUrl(p,endpoint),endpoint,method,headers,data,body,kind,responseType:p.responseType||'auto',responsePath:p.responsePath||''};
     }
-    function serviceRequestPreview(p,kind,text,context={}){const request=serviceBuildRequest({...p,keyRequired:false},kind,text,serviceKeys(p)[0]||'',context);return serviceRedact({url:request.url,method:request.method,headers:request.headers,body:kind==='asr'?'[audio upload]':request.body,responseType:request.responseType,responsePath:request.responsePath},p);}
+    function serviceRequestPreview(p,kind,text,context={}){
+        const request=serviceBuildRequest({...p,keyRequired:false},kind,text,serviceKeys(p)[0]||'',context);
+        let body=request.body;
+        if(kind==='asr'){
+            const mode=p.requests?.asr?.bodyType||'multipart',audio=context.audioFile,metadata={filename:serviceAudioFilename(context),mime:audio?.type||'application/octet-stream',bytes:context.previewOnly?null:audio?.size};
+            if(mode==='binary')body={upload:metadata};
+            else if(mode==='multipart')body=Object.fromEntries(Object.entries(body||{}).map(([k,v])=>[k,v==='{{audioFile}}'?metadata:v]));
+            else{const redactAudio=x=>typeof x==='string'?x.split('{{audioBase64}}').join('[audio base64]').split(context.audioBase64||'{{audioBase64}}').join('[audio base64]'):Array.isArray(x)?x.map(redactAudio):x&&typeof x==='object'?Object.fromEntries(Object.entries(x).map(([k,v])=>[k,redactAudio(v)])):x;body=redactAudio(body);}
+        }
+        return serviceRedact({url:request.url,method:request.method,headers:request.headers,body,responseType:request.responseType,responsePath:request.responsePath},p);
+    }
     function servicePath(object,path){
         if(!path)return object;const normalized=String(path).replace(/^\$\.?/,'').replace(/\[(\d+)\]/g,'.$1');
         if(!/^[A-Za-z0-9_$-]+(?:\.[A-Za-z0-9_$-]+)*$/.test(normalized))throw Error('Response path dùng dạng data.audio hoặc candidates[0].content.parts[0].inlineData.data');
@@ -945,13 +960,14 @@
     }
     function serviceParseJson(r,p,limit=serviceTextLimit){const raw=serviceResponseText(r,limit);let json;try{json=JSON.parse(raw);}catch{throw Error('API trả về dữ liệu không phải JSON');}if(json?.error)throw Error(serviceRedact(String(json.error.message||JSON.stringify(json.error)),p).slice(0,700));return {json,raw};}
     // Named HTTP requests share auth, timeouts, throttling and the normal HTTP transport.
-    async function requestServiceData(p,kind,context,signal){
+    async function requestServiceData(p,kind,context,signal,{rawResponse=false}={}){
         if(!['subtitle','image','asr','voices','models','status'].includes(kind))throw Error('Request không trả dữ liệu kiểu này');
         const route={...p,id:['voices','models','status'].includes(kind)?(p.modelId||p.id)+'::'+kind:p.id,modelId:p.modelId||p.id};
         return serviceWithSlot(route,context.videoUrl||context.imageUrl||context.jobId||'',signal,async key=>{
             const request=serviceBuildRequest(p,kind,context.prompt||'',key,context),r=await serviceHttp(p,request,signal),raw=serviceResponseText(r);
             if(['text','srt','vtt'].includes(request.responseType)||request.responseType==='auto'&&!request.responsePath&&!/^\s*[\[{]/.test(raw)&&!/json/i.test(serviceContentType(r)))return raw;
             const {json}=serviceParseJson(r,p);
+            if(rawResponse)return json;
             const result=request.responsePath?servicePath(json,request.responsePath):json;
             if(result===undefined)throw Error('Không tìm thấy dữ liệu theo response path');
             if(kind==='asr'&&!request.responsePath&&Array.isArray(json.segments))return json.segments;
@@ -1925,15 +1941,15 @@
         const src=asrDirectUrl(info.video?.currentSrc||info.video?.src||'');if(!src)throw Error('ASR chưa hỗ trợ blob, HLS/DASH tổng quát hoặc DRM');
         return JSON.stringify(['direct',src,info.duration]);
     }
-    function asrGmGet(url,signal,progress,{json=false,referer=false}={}){
+    function asrGmGet(url,signal,progress,{json=false,referer=false,strict=false}={}){
         return new Promise((resolve,reject)=>{
             asrCheck(signal);let handle,settled=false;
             const finish=(err,value)=>{if(settled)return;settled=true;signal.removeEventListener('abort',abort);err?reject(err):resolve(value);};
             const abort=()=>{finish(Object.assign(Error('ASR đã hủy'),{name:'AbortError'}));handle?.abort?.();};
             signal.addEventListener('abort',abort,{once:true});
-            try{handle=GM_xmlhttpRequest({method:'GET',url,anonymous:true,responseType:json?'text':'arraybuffer',timeout:120000,headers:referer?{Referer:'https://www.bilibili.com/'}:{},
+            try{handle=GM_xmlhttpRequest({method:'GET',url,anonymous:true,...(strict?{redirect:'error'}:{}),responseType:json?'text':'arraybuffer',timeout:120000,headers:referer?{Referer:'https://www.bilibili.com/'}:{},
                 onprogress:e=>{if(!json&&(e.loaded>ASR_MAX_BYTES||e.total>ASR_MAX_BYTES)){finish(Error('Audio vượt giới hạn 64 MiB'));handle?.abort?.();}else if(!json)progress(e.loaded,e.total);},
-                onload:r=>{if(r.status!==200){finish(Error('Nguồn audio HTTP '+r.status));return;}try{if(json){finish(null,JSON.parse(r.responseText||r.response));return;}if(!r.response?.byteLength||r.response.byteLength>ASR_MAX_BYTES)throw Error('Audio rỗng hoặc vượt 64 MiB');finish(null,new Blob([r.response]));}catch(e){finish(e);}},
+                onload:r=>{if(r.status!==200){finish(Error('Nguồn audio HTTP '+r.status));return;}try{if(json){finish(null,JSON.parse(r.responseText||r.response));return;}if(!r.response?.byteLength||r.response.byteLength>ASR_MAX_BYTES)throw Error('Audio rỗng hoặc vượt 64 MiB');finish(null,new Blob([r.response],{type:String(r.responseHeaders||'').match(/^content-type:\s*([^\r\n;]+)/im)?.[1]?.trim()||''}));}catch(e){finish(e);}},
                 onerror:()=>finish(Error('Không tải được nguồn audio')),ontimeout:()=>finish(Error('Tải audio quá thời gian')),onabort:abort});}catch(e){finish(e);}
         });
     }
@@ -1968,6 +1984,19 @@
             if(audio.sampleRate!==ASR_SAMPLE_RATE)throw Error('Không giải mã được PCM 16 kHz');return pcm;
         }finally{await ctx.close().catch(()=>{});}
     }
+    // Manual API test source: no cookies, provider headers, or media capture.
+    function asrTestAudioInfo(value){
+        const url=serviceUrl(value);if(url.protocol!=='https:')throw Error('URL audio thử cần HTTPS');
+        const filename=decodeURIComponent(url.pathname.split('/').pop()||'audio').replace(/[\\/\x00-\x1f\x7f]/g,'_').slice(0,200);
+        const ext=filename.split('.').pop().toLowerCase(),mime=({mp3:'audio/mpeg',wav:'audio/wav',m4a:'audio/mp4',aac:'audio/aac',ogg:'audio/ogg',opus:'audio/ogg',webm:'audio/webm',flac:'audio/flac'})[ext]||'';
+        return {url:url.href,filename,mime};
+    }
+    async function asrTestAudio(value,signal,progress){
+        const info=asrTestAudioInfo(value),blob=await asrGmGet(info.url,signal,progress,{strict:true});asrCheck(signal);
+        const mime=blob.type.startsWith('audio/')?blob.type:(!blob.type||blob.type==='application/octet-stream')?info.mime:'';
+        if(!mime)throw Error('URL không trả audio được hỗ trợ');
+        return {blob:blob.type===mime?blob:new Blob([blob],{type:mime}),filename:info.filename};
+    }
 
     // Two bounded slots per origin: original audio and resumable transcription.
     // IndexedDB failure must never prevent a manually requested transcription.
@@ -1991,10 +2020,15 @@
         const duration=(to-from)/16000,offset=from/16000;
         return serviceSubtitleCues(data,timeUnit).map(c=>({...c,start:offset+Math.min(duration,c.start),end:offset+Math.min(duration,c.end)})).filter(c=>c.end>c.start);
     }
-    async function asrRequestSegment(p,blob,from,to,signal){
-        asrCheck(signal);const context={audioFile:blob};
+    async function asrAudioContext(p,blob,signal,filename){
+        asrCheck(signal);if(!blob?.size||blob.size>64*1024*1024)throw Error('Audio rỗng hoặc vượt 64 MiB');
+        const context={audioFile:blob,audioFilename:filename};
         if(p.requests?.asr?.bodyType==='json'){const bytes=new Uint8Array(await blob.arrayBuffer());let str='';for(let i=0;i<bytes.length;i+=8192)str+=String.fromCharCode(...bytes.subarray(i,i+8192));context.audioBase64=btoa(str);}
-        asrCheck(signal);const result=await requestServiceData(p,'asr',context,signal);asrCheck(signal);return asrTimestampCues(result,from,to,p.requests?.asr?.timeUnit);
+        asrCheck(signal);return context;
+    }
+    async function asrRequestSegment(p,blob,from,to,signal){
+        const context=await asrAudioContext(p,blob,signal);
+        const result=await requestServiceData(p,'asr',context,signal);asrCheck(signal);return asrTimestampCues(result,from,to,p.requests?.asr?.timeUnit);
     }
     async function asrTranscribe(pcm,chunk,providers,checkpoint,signal,report,save){
         const size=chunk*16000,total=Math.ceil(pcm.length/size),cues=checkpoint?.cues?.slice()||[];
@@ -2476,11 +2510,13 @@
         const keysLabel=label('API keys / token',keys),reveal=make('button','Sửa API key / token');reveal.type='button';const revealLabel=make('div');revealLabel.append(reveal);
         keysLabel.hidden=true;reveal.onclick=()=>{keysLabel.hidden=!keysLabel.hidden;keys.style.webkitTextSecurity='none';reveal.textContent=keysLabel.hidden?'Sửa API key / token':'Ẩn API key / token';};
         const tools=make('div','','wvServiceActions'),format=make('button','Định dạng'),copy=make('button','Sao chép config'),validate=make('button','Kiểm tra JSON');tools.append(format,copy,validate);
-        const help=make('details');help.append(make('summary','Hướng dẫn config'),make('small','preset: openai / gemini / http / android / stv / edge / speech. kind: translation / tts / subtitle / image / asr / ocr. Model có thể có capabilities. requests chứa từng tác vụ (translation, tts, subtitle, image, voices, models, status); path cùng host, method, template, responseType, responsePath, timeUnit. limits: rpm, tpm, concurrency, timeoutMs. Giữ id hiện có để giữ lựa chọn và giọng đã lưu; bỏ id khi thêm model mới. ASR: requests.asr hỗ trợ bodyType multipart, binary hoặc json; timestamp bắt buộc. OCR chưa có runtime; status chỉ kiểm tra thủ công. JSON không chứa API keys; header/body tùy chỉnh vẫn có thể chứa bí mật.'));
+        const help=make('details');help.append(make('summary','Hướng dẫn config'),make('small','preset: openai / gemini / http / android / stv / edge / speech. kind: translation / tts / subtitle / image / asr / ocr. Model có thể có capabilities. requests chứa từng tác vụ (translation, tts, subtitle, image, asr, voices, models, status); path cùng host, method, template, responseType, responsePath, timeUnit. limits: rpm, tpm, concurrency, timeoutMs. Giữ id hiện có để giữ lựa chọn và giọng đã lưu; bỏ id khi thêm model mới. ASR: requests.asr hỗ trợ bodyType multipart, binary hoặc json; timestamp bắt buộc khi chạy video; kiểm thử trả JSON thô, kể cả job_id. OCR chưa có runtime; status chỉ kiểm tra thủ công. JSON không chứa API keys; header/body tùy chỉnh vẫn có thể chứa bí mật.'));
         const test=make('details');test.append(make('summary','Kiểm tra request / nghe thử'));
         const refresh=make('button','Đọc config'),operation=make('select'),sample=make('textarea');sample.rows=2;sample.placeholder='Văn bản / URL video / URL ảnh / job ID';operation.setAttribute('aria-label','Tác vụ thử');
+        const audioMode=make('select'),audioFile=make('input');audioMode.setAttribute('aria-label','Nguồn audio thử');audioMode.add(new Option('URL audio','url'));audioMode.add(new Option('File audio','file'));audioFile.type='file';audioFile.accept='audio/*,.mp3,.wav,.m4a,.aac,.ogg,.opus,.flac,.webm';audioFile.setAttribute('aria-label','Chọn file audio');
+        audioMode.hidden=audioFile.hidden=true;
         const testRun=make('button','Chạy thử'),preview=make('button','Xem request'),stopButton=make('button','Dừng'),testActions=make('div','','wvServiceActions'),result=make('pre','','wvConfigResult');
-        testActions.append(testRun,preview,stopButton);test.append(refresh,operation,sample,testActions,result);
+        testActions.append(testRun,preview,stopButton);test.append(refresh,operation,audioMode,sample,audioFile,testActions,result);
         const actions=make('div','','wvServiceActions'),save=make('button','Lưu config'),cancel=make('button','Hủy');actions.append(save,cancel);
         form.append(editor,tools,revealLabel,keysLabel,help,test,actions);
         let serviceEdit='',selectedService='',activeFormActions=null,originalText='',originalKeys='',testController=null,testAudio=null,testUrl=null,testRecord=null,draftDirty=true;
@@ -2495,7 +2531,7 @@
             testRun.disabled=false;
         }
         wrap.stopTests=stopTests;
-        function closeForms(){stopTests();activeFormActions=null;form.hidden=true;list.hidden=false;serviceEdit=selectedService='';editor.value=keys.value=originalText=originalKeys='';keysLabel.hidden=true;reveal.textContent='Sửa API key / token';test.open=false;result.textContent='';sample.value='';testRecord=null;draftDirty=true;operation.replaceChildren();notifyForms();}
+        function closeForms(){stopTests();activeFormActions=null;form.hidden=true;list.hidden=false;serviceEdit=selectedService='';editor.value=keys.value=originalText=originalKeys='';keysLabel.hidden=true;reveal.textContent='Sửa API key / token';test.open=false;result.textContent='';sample.value='';audioFile.value='';audioMode.value='url';audioMode.hidden=audioFile.hidden=true;sample.hidden=false;testRecord=null;draftDirty=true;operation.replaceChildren();notifyForms();}
         wrap.closeActiveForm=()=>{if(activeFormActions){if((editor.value!==originalText||keys.value!==originalKeys)&&!confirm('Bỏ thay đổi chưa lưu?'))return true;closeForms();statusLine.textContent='';return true;}if(selectedService){selectedService='';render();notifyForms(true);return true;}return false;};
         wrap.getFormControls=()=>({actions:activeFormActions,status:activeFormActions?statusLine:null});
         wrap.viewTitle=()=>activeFormActions?(currentService()?.name||'Thêm dịch vụ')+' · Config':'Dịch vụ';
@@ -2539,7 +2575,7 @@
         function testRoutes(record){
             const routes=[];
             for(const m of record.models){
-                for(const k of m.capabilities||[m.kind])if(!['asr','ocr'].includes(k))routes.push({m,k});
+                for(const k of m.capabilities||[m.kind])if(k!=='ocr')routes.push({m,k});
                 for(const k of serviceAuxiliary)if(m.requests?.[k]||k==='voices'&&record.type==='android')routes.push({m,k});
             }return routes;
         }
@@ -2550,20 +2586,32 @@
             draftDirty=false;result.textContent='';
             if(!routes.length)throw Error('Không có tác vụ hỗ trợ kiểm tra');
             const kind=routes[Number(operation.value)||0].k;
-            sample.value=kind==='tts'?'Xin chào, đây là giọng đọc thử.':kind==='translation'?'Translate Hello into Vietnamese. Return only the translation.':'';
+            updateTestInput(kind,true);
         }
+        function updateTestInput(kind,reset=false){
+            const isAsr=kind==='asr';audioMode.hidden=!isAsr;audioFile.hidden=!isAsr||audioMode.value!=='file';sample.hidden=isAsr&&audioMode.value==='file';
+            sample.placeholder=isAsr?'https://…/audio.mp3':kind==='status'?'Nhập job_id':kind==='subtitle'?'URL video':kind==='image'?'URL ảnh':'Văn bản mẫu';
+            if(reset){audioFile.value='';sample.value=kind==='tts'?'Xin chào, đây là giọng đọc thử.':kind==='translation'?'Translate Hello into Vietnamese. Return only the translation.':'';}
+        }
+        audioMode.onchange=()=>{stopTests();result.textContent='';updateTestInput('asr');};
+        audioFile.onchange=()=>{stopTests();result.textContent='';};
         test.ontoggle=()=>{if(test.open&&draftDirty)try{readTestConfig();}catch(e){statusLine.textContent=e.message;}};
         refresh.onclick=()=>{try{stopTests();readTestConfig();statusLine.textContent='Đã đọc config thử';}catch(e){statusLine.textContent=e.message;}};
-        operation.onchange=()=>{stopTests();result.textContent='';const kind=testRecord&&testRoutes(testRecord)[Number(operation.value)]?.k;sample.value=kind==='tts'?'Xin chào, đây là giọng đọc thử.':kind==='translation'?'Translate Hello into Vietnamese. Return only the translation.':'';};
+        operation.onchange=()=>{stopTests();result.textContent='';const kind=testRecord&&testRoutes(testRecord)[Number(operation.value)]?.k;updateTestInput(kind,true);};
         function testDraft(){
             if(draftDirty||!testRecord){readTestConfig();throw Error('Đã đọc config mới. Chọn tác vụ và nhập dữ liệu thử, rồi bấm lại.');}
             const route=testRoutes(testRecord)[Number(operation.value)||0];if(!route)throw Error('Chọn tác vụ');
             const p=flattenServiceModel(testRecord,route.m,route.k),text=sample.value.trim(),kind=route.k;
+            if(kind==='asr'){const file=audioMode.value==='file'?audioFile.files?.[0]:null;if(audioMode.value==='file'&&!file)throw Error('Chọn file audio');if(file&&(!file.size||file.size>ASR_MAX_BYTES))throw Error('Audio rỗng hoặc vượt 64 MiB');if(!file&&!text)throw Error('Nhập URL audio');return {p,text,kind,context:{},file};}
             if(!text&&!['voices','models'].includes(kind))throw Error('Nhập dữ liệu thử');
             const context=kind==='subtitle'?{videoUrl:text}:kind==='image'?{imageUrl:text,prompt:'Translate the text in the image.'}:kind==='status'?{jobId:text}:{prompt:text};
             return {p,text,kind,context};
         }
-        preview.onclick=()=>{try{const {p,text,kind,context}=testDraft();if(['edge','speech'].includes(p.type))throw Error('Engine này không dùng HTTP request');result.textContent=JSON.stringify(serviceRequestPreview(p,kind,kind==='image'?context.prompt:text,context),null,2);}catch(e){result.textContent=e.message;}};
+        preview.onclick=()=>{try{const {p,text,kind,context,file}=testDraft();if(['edge','speech'].includes(p.type))throw Error('Engine này không dùng HTTP request');
+            if(kind==='asr'){const info=file?{filename:file.name,mime:file.type}:asrTestAudioInfo(text);Object.assign(context,{audioFile:new Blob(['preview'],{type:info.mime||'application/octet-stream'}),audioFilename:info.filename,audioBase64:'__ASR_PREVIEW__',previewOnly:true});}
+            result.textContent=JSON.stringify(serviceRequestPreview(p,kind,kind==='image'?context.prompt:text,context),null,2);
+        }catch(e){result.textContent=e.message;}};
+
         stopButton.onclick=()=>{stopTests();statusLine.textContent='Đã dừng';};
         testRun.onclick=async()=>{
             stopTests();let d,ctrl;
@@ -2578,7 +2626,17 @@
                     audio.onerror=()=>{if(testController===ctrl){stopTests();statusLine.textContent='Không phát được audio';}};
                     await audio.play();if(testController===ctrl)statusLine.textContent='Đang nghe thử';return;
                 }
-                const data=kind==='translation'?(await requestServiceText(p,text,ctrl.signal)).text:kind==='voices'&&p.type==='android'?await androidBridgeVoices(p,ctrl.signal):await requestServiceData(p,kind,context,ctrl.signal);
+                if(kind==='asr'){
+                    if(!confirm('Gửi audio thử tới '+p.displayName+'? Có thể phát sinh phí API.')){stopTests();statusLine.textContent='Đã hủy';return;}
+                    const input=d.file?{blob:d.file,filename:d.file.name}:await asrTestAudio(text,ctrl.signal,n=>{if(testController===ctrl)statusLine.textContent='Đang tải audio '+(n/1048576).toFixed(1)+' MiB';});
+                    if(testController!==ctrl)return;
+                    const audioContext=await asrAudioContext(p,input.blob,ctrl.signal,input.filename);
+                    if(testController!==ctrl)return;statusLine.textContent='Đang gửi ASR…';
+                    const raw=await requestServiceData(p,kind,audioContext,ctrl.signal,{rawResponse:true});
+                    if(testController!==ctrl)return;
+                    result.textContent=JSON.stringify(serviceRedact(raw,p),null,2).slice(0,200000);statusLine.textContent='ASR: đã nhận phản hồi'+(raw?.job_id?' · Có job ID':'');stopTests();return;
+                }
+                const data=kind==='translation'?(await requestServiceText(p,text,ctrl.signal)).text:kind==='voices'&&p.type==='android'?await androidBridgeVoices(p,ctrl.signal):await requestServiceData(p,kind,context,ctrl.signal,{rawResponse:kind==='status'});
                 if(testController!==ctrl)return;
                 const output=kind==='subtitle'?serviceSubtitleCues(data,p.requests?.subtitle?.timeUnit):data;
                 result.textContent=JSON.stringify(serviceRedact(output,p),null,2).slice(0,5000);statusLine.textContent='Kiểm tra thành công';stopTests();
