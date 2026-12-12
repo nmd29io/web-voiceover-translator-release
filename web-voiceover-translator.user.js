@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web Voice-over Translator (Preview)
 // @namespace    https://github.com/nmd29io/web-voiceover-translator
-// @version      0.1.62
+// @version      0.1.63
 // @author       nmd29io
 // @description  Subtitle translation and synchronized voice-over for web videos.
 // @homepageURL  https://github.com/nmd29io/web-voiceover-translator-release
@@ -36,7 +36,7 @@
 
 (function () {
     'use strict';
-    const VERSION = '0.1.62';
+    const VERSION = '0.1.63';
 
     // With @grant, the script runs in an isolated sandbox.
     // Use unsafeWindow to access page data and hook fetch/XHR.
@@ -2175,6 +2175,10 @@
 
     let asrJob=null,asrGeneratedTrack=null;
     const asrLogEntries=[];let asrLastStatus='Chưa bắt đầu';
+    function asrBufferSnapshot(){
+        const track=asrTrackFor(videoKey()),duration=Number(mediaInfo?.duration)||0,covered=Math.min(duration,track?.covered||0);
+        return {covered,duration,cues:track?.cues.length||0,complete:!!track?.complete,running:!!asrJob};
+    }
     function asrTrackFor(key){return asrGeneratedTrack?.identity===key?asrGeneratedTrack:null;}
     function cancelAsr(clear=false){asrJob?.controller.abort();if(clear)asrGeneratedTrack=null;}
     function asrLogText(){return asrLogEntries.map(x=>x.time+' '+x.text+(x.count>1?' ×'+x.count:'')).join('\n');}
@@ -2223,6 +2227,10 @@
             if(!Number.isFinite(info.duration)||info.duration<=0||info.duration>ASR_MAX_SECONDS)throw Error('ASR thử nghiệm: tối đa 10 phút');
             const sourceKey=asrSourceKey(info),signature=JSON.stringify([sourceKey,'api-v1',providers.map(p=>[p.id,p.revision]),chunk,info.duration,...(vad==='off'?[]:[vad,asrVadVersion])]);
             let checkpoint=await asrCacheAccess('progress');check();if(checkpoint?.signature!==signature)checkpoint=null;
+            const publish=(items,covered,complete=false)=>{
+                check();asrGeneratedTrack={uid:'api-asr:'+primary.id,revision:signature+':'+items.length,asrSignature:signature,identity:key,generatedAsr:true,lan:'und',lan_doc:primary.displayName,source:'ASR API',cues:items.slice(),covered,complete};
+                if(items.length)scheduleSubtitleDiscovery(0);
+            };
             let cues=checkpoint?.complete?checkpoint.cues:null;if(cues)report('Cache hoàn thành: '+cues.length+' cue');else if(checkpoint)report('Tiếp tục checkpoint: '+(checkpoint.next||0)+' đoạn');
             if(!cues){
                 if(!confirm('Gửi audio video tới '+providers.map(p=>p.displayName).join(' / ')+'? Có thể phát sinh phí API.')){report('Đã hủy xác nhận upload');return;}report('Đã xác nhận upload');
@@ -2237,12 +2245,13 @@
                     report('Lập kế hoạch đoạn · VAD '+vad);plan=await asrVadPlan(pcm,chunk,vad,signal,report);check();
                 }
                 report('Kế hoạch: '+plan.length+' đoạn · bắt đầu từ '+(checkpoint?.next||0));
-                const save=async data=>{check();await asrCacheAccess('progress',{signature,samples:pcm.length,plan,...data});};
+                if(checkpoint?.next>0&&checkpoint.cues?.length)publish(checkpoint.cues,plan[checkpoint.next-1].to/16000);
+                const save=async data=>{check();await asrCacheAccess('progress',{signature,samples:pcm.length,plan,...data});check();publish(data.cues,plan[data.next-1].to/16000);report('Buffer ASR: '+Math.round(plan[data.next-1].to/16000)+'/'+Math.round(info.duration)+'s · '+data.cues.length+' cue');};
                 cues=await asrTranscribe(pcm,chunk,providers,checkpoint,signal,report,save,plan);check();
                 await asrCacheAccess('progress',{signature,samples:pcm.length,cues,complete:true});
             }
             check();if(!cues.length)throw Error('Không có lời nói có timestamp hợp lệ');
-            asrGeneratedTrack={uid:'api-asr:'+primary.id,revision:signature+':'+cues.length,identity:key,generatedAsr:true,lan:'und',lan_doc:primary.displayName,source:'ASR API',cues};
+            publish(cues,info.duration,true);
             report('Hoàn thành '+cues.length+' cue · chuyển tới bộ nạp phụ đề');scheduleSubtitleDiscovery(0);
         }catch(e){if(asrJob===job&&videoKey()===key)asrReport(signal.aborted?'Đã dừng ASR; giữ checkpoint':'Lỗi ASR: '+serviceRedact(String(e.message||e),serviceProviderFor($('wvAsrPrimary').value)||{}));}
         finally{if(asrJob===job){asrJob=null;button.disabled=false;cancel.disabled=true;}}
@@ -2257,6 +2266,20 @@
         let best=0,score=-1;
         items.forEach((t,i)=>{const lang=trackLanguage(t),n=(preferred&&lang===preferred?1000:0)+(t.native?.mode==='showing'?200:0)+(t.default?100:0)+(siteAdapter.id==='bilibili'&&/^zh/.test(lang)?20:0);if(n>score){best=i;score=n;}});
         return best;
+    }
+    // Append only immutable raw cue prefixes; never rebuild or invalidate earlier speech.
+    function asrAppendTrack(track,previous){
+        if(!track?.generatedAsr||!previous?.generatedAsr||track.asrSignature!==previous.asrSignature||!verified||verified.key!==videoKey()||verified.trackId!==subtitleTrackKey(track)||loadedTrackRevision!==subtitleTrackRevision(previous)||subtitleLoadToken)return false;
+        const old=previous.cues,newCues=track.cues;
+        if(newCues.length<old.length||old.some((c,i)=>c.start!==newCues[i].start||c.end!==newCues[i].end||c.text!==newCues[i].text))return false;
+        const limit=Number(mediaInfo?.duration)||Infinity;
+        const added=newCues.slice(old.length).filter(c=>Number.isFinite(c.start)&&Number.isFinite(c.end)&&c.end>c.start&&c.text&&c.start>=0&&c.start<limit&&c.end<=limit+2).map(c=>({...c,end:Math.min(limit,c.end)}));
+        if(added.length&&segments.length&&added[0].start<segments.at(-1).start)return false;
+        for(const c of added)segments.push(c);
+        const speech=buildSentences(added);for(const c of speech){c.contextIndex=sentences.length;sentences.push(c);}
+        if($('skipMusic').checked)skippedMusic+=added.filter(c=>isMusicCue(c.text)).length;
+        loadedTrackRevision=subtitleTrackRevision(track);
+        bufferEnd=-1;nextTranslation=nextAudio=nextCaption=0;wake();return true;
     }
     async function loadTrack(i,options={}) {
         const track=tracks[i],key=videoKey();
@@ -2325,6 +2348,7 @@
             $('tracks').value=String(index);refreshTrackUI();
             const track=tracks[index];
             if(verified?.key===key&&selectedTrackId===subtitleTrackKey(track)&&loadedTrackRevision===subtitleTrackRevision(track)){updateStatusByCapture();return true;}
+            if(asrAppendTrack(track,old.get(subtitleTrackKey(track)))){updateStatusByCapture();return true;}
             return await loadTrack(index,{automatic:true});
         }catch(e){if(valid())status(e.message);return false;}
         finally{if(run===analysisSequence){busy=false;$('load').disabled=false;}}
@@ -3065,7 +3089,7 @@
         const fmt=t=>{const s=Math.max(0,Math.floor(Number(t)||0));return(s>=3600?Math.floor(s/3600)+':':'')+String(Math.floor(s/60)%60).padStart(2,'0')+':'+String(s%60).padStart(2,'0');};
         function bar(parent){const shell=make('div','wvCacheBar'),a=make('i','wvCacheAudio'),tr=make('i','wvCacheText');shell.append(a,tr);parent.append(shell);return {a,tr};}
         const homeWrap=make('div','wvCacheHome');homeWrap.tabIndex=0;homeWrap.setAttribute('role','button');homeWrap.setAttribute('aria-label','Mở Buffer');homeWrap.onclick=openBuffer;homeWrap.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();openBuffer();}};homeRow.b.after(homeWrap);
-        const homeBar=bar(homeWrap),summary=make('div','wvCacheSummary'),label=make('div','wvCacheLine'),count=make('strong');label.append(make('span','','Buffer hiện tại'),count);summary.append(label);const mainBar=bar(summary),legend=make('div','wvCacheLegend');summary.append(legend);
+        const homeBar=bar(homeWrap),asrHome=make('small','wvCacheLegend'),summary=make('div','wvCacheSummary'),label=make('div','wvCacheLine'),count=make('strong');label.append(make('span','','Buffer hiện tại'),count);summary.append(label);const mainBar=bar(summary),legend=make('div','wvCacheLegend');summary.append(legend);const asrDetail=make('div','wvCacheLegend');summary.append(asrDetail);homeWrap.append(asrHome);
         const timeHeading=make('div','wvCacheLine'),timeNow=make('span'),durationLabel=make('span');timeHeading.append(timeNow,durationLabel);
         const track=make('div','wvTimelineTrack'),canvas=make('canvas'),marker=make('i','wvTimelineCursor'),previewMarker=make('i','wvTimelinePreview');canvas.width=720;canvas.height=12;canvas.setAttribute('aria-label','Bản đồ cache toàn video');track.append(canvas,marker,previewMarker);
         const range=make('input');range.type='range';range.min='0';range.step='0.1';range.setAttribute('aria-label','Vị trí xem cache');
@@ -3127,7 +3151,7 @@
             if(!data.length)list.append(make('small','','Không có cue phù hợp tại vị trí này.'));
             prev.disabled=previewPage===0;next.disabled=previewPage+1>=pages;write(pageLabel,(previewPage+1)+' / '+pages);
         }
-        function signature(){return [translationCacheRevision,translationEpoch,translations.size,audioGenerated,audioCache.size,audioEpoch,bufferConfig.bufferMax,translationNeeded(),ttsPrimary()?.id,ttsPrimary()?.voice,ttsPrimary()?.prompts?.tts,ttsFallback()?.id,ttsFallback()?.voice,ttsFallback()?.prompts?.tts,video?.duration,verified?.key].join('|');}
+        function signature(){return [translationCacheRevision,translationEpoch,translations.size,audioGenerated,audioCache.size,audioEpoch,bufferConfig.bufferMax,translationNeeded(),ttsPrimary()?.id,ttsPrimary()?.voice,ttsPrimary()?.prompts?.tts,ttsFallback()?.id,ttsFallback()?.voice,ttsFallback()?.prompts?.tts,video?.duration,verified?.key,loadedTrackRevision,sentences.length].join('|');}
         mode.onchange=filter.onchange=()=>{previewPage=0;previewSignature='';stopPreview();drawPreview(signature());};
         prev.onclick=()=>{previewPage=Math.max(0,previewPage-1);previewSignature='';stopPreview();drawPreview(signature());};
         next.onclick=()=>{previewPage++;previewSignature='';stopPreview();drawPreview(signature());};
@@ -3135,6 +3159,9 @@
             if(document.hidden)return;
             if(media!==video||items!==sentences){media=video;items=sentences;previewAt=null;previewPage=0;timelineSignature=previewSignature='';stopPreview();}
             if(page==='home'||page==='buffer'){
+                const asr=subtitleSourceMode==='asr'?asrBufferSnapshot():null;
+                asrHome.hidden=asrDetail.hidden=!asr;
+                if(asr){const label='ASR: '+fmt(asr.covered)+' / '+fmt(asr.duration)+' · '+asr.cues+' cue';write(asrHome,label);write(asrDetail,label+(asr.complete?' · Hoàn thành':asr.running?' · Đang nhận dạng':' · Đã dừng'));}
                 const s=bufferSnapshot(),text=bufferReadyLabel(s);
                 write(homeRow.value,text);homeWrap.title='Số cue sẵn sàng liên tục / mục tiêu';updateBar(homeBar,s);updateBar(mainBar,s);write(count,text);
                 write(legend,(s.useTranslation?'Bản dịch: '+s.tr+'/'+s.total:'Dịch thuật tắt')+' · '+(s.hasAudio?'Audio: '+s.au+'/'+s.total:enabled?'Web Speech / không có audio cache':'TTS tắt'));
