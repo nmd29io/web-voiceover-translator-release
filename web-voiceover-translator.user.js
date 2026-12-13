@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web Voice-over Translator (Preview)
 // @namespace    https://github.com/nmd29io/web-voiceover-translator
-// @version      0.1.67
+// @version      0.1.68
 // @author       nmd29io
 // @description  Subtitle translation and synchronized voice-over for web videos.
 // @homepageURL  https://github.com/nmd29io/web-voiceover-translator-release
@@ -36,7 +36,7 @@
 
 (function () {
     'use strict';
-    const VERSION = '0.1.67';
+    const VERSION = '0.1.68';
 
     // With @grant, the script runs in an isolated sandbox.
     // Use unsafeWindow to access page data and hook fetch/XHR.
@@ -2158,8 +2158,9 @@
         const plan=adaptVideo(c,t,duration);u.rate=plan.targetSpeech;syncBeginSpeech(c,t,duration,u.rate);lastAudioProvider=provider.name;
         let started=0,pausedAt=0,pausedTotal=0;speechDeadline=now+Math.max(10000,duration/u.rate*2000+5000);
         u.onstart=()=>{
-            if(utterance!==u)return;started=performance.now();speechDeadline=started+Math.max(10000,duration/u.rate*2000+5000);
-            if(syncSpeech){syncSpeech.startedAt=started;syncSpeech.startDrift=(video?.currentTime??t)-syncCueWindow(c).start;syncSpeech.pausedMs=0;syncSpeech.pausedAt=null;}
+            if(utterance!==u)return;started=performance.now();speechDeadline=started+Math.max(30000,duration/u.rate*3000+10000);
+            u.onboundary=()=>{if(utterance===u)speechDeadline=Math.max(speechDeadline,performance.now()+15000);};
+            if(syncSpeech){syncSpeech.audible=true;syncSpeech.startedAt=started;syncSpeech.startDrift=(video?.currentTime??t)-syncCueWindow(c).start;syncSpeech.pausedMs=0;syncSpeech.pausedAt=null;}
             if(video?.paused||buffering){synth.pause();syncPauseSpeech();}else beginSpeechDucking();
             if(typeof uiPageVisible!=='function'||uiPageVisible('engine'))$('voiceStatus').textContent=speechEngineLabel()+' · '+(v?.name||u.lang+' mặc định');
         };
@@ -2262,7 +2263,7 @@
         const src=asrDirectUrl(info.video?.currentSrc||info.video?.src||'');if(!src)throw Error('ASR chưa hỗ trợ blob, HLS/DASH tổng quát hoặc DRM');
         return JSON.stringify(['direct',src,info.duration]);
     }
-    function asrGmGet(url,signal,progress,{json=false,referer=false,strict=false,range=null,returnMeta=false,parentId}={}){
+    function asrGmGet(url,signal,progress,{json=false,referer=false,strict=false,range=null,returnMeta=false,parentId,exactRange=false}={}){
         return new Promise((resolve,reject)=>{
             asrCheck(signal);let handle,settled=false;
             const traceId=typeof traceBegin==='function'?traceBegin({kind:'media',scope:'request',parentId,name:json?'Lấy metadata audio':range?'Tải audio · Range':'Tải audio',method:'GET',phase:'request'}):null;
@@ -2270,7 +2271,7 @@
             const abort=()=>{finish(Object.assign(Error('ASR đã hủy'),{name:'AbortError'}));handle?.abort?.();};
             signal.addEventListener('abort',abort,{once:true});
             try{handle=GM_xmlhttpRequest({method:'GET',url,anonymous:true,...(strict?{redirect:'error'}:{}),responseType:json?'text':'arraybuffer',timeout:120000,headers:{...(referer?{Referer:'https://www.bilibili.com/'}:{}),...(range?{Range:'bytes='+range[0]+'-'+range[1],Accept:'*/*'}:{})},
-                onprogress:e=>{if(!json&&(e.loaded>ASR_MAX_BYTES||e.total>ASR_MAX_BYTES)){finish(Error('Audio vượt giới hạn 64 MiB'));handle?.abort?.();}else if(!json)progress(e.loaded,e.total);},
+                onprogress:e=>{if(exactRange&&range&&e.loaded>range[1]-range[0]+1){finish(Error('CDN bỏ qua Range DASH'));handle?.abort?.();return;}if(!json&&(e.loaded>ASR_MAX_BYTES||e.total>ASR_MAX_BYTES)){finish(Error('Audio vượt giới hạn 64 MiB'));handle?.abort?.();}else if(!json)progress(e.loaded,e.total);},
                 onload:r=>{if(r.status!==200&&!(range&&r.status===206)){finish(Object.assign(Error('Nguồn audio HTTP '+r.status),{status:r.status}));return;}try{if(json){finish(null,JSON.parse(r.responseText||r.response));return;}if(!r.response?.byteLength||r.response.byteLength>ASR_MAX_BYTES)throw Error('Audio rỗng hoặc vượt 64 MiB');const blob=new Blob([r.response],{type:String(r.responseHeaders||'').match(/^content-type:\s*([^\r\n;]+)/im)?.[1]?.trim()||''});finish(null,returnMeta?{blob,status:r.status,headers:String(r.responseHeaders||'')}:blob);}catch(e){finish(e);}},
                 onerror:()=>finish(Error('Không tải được nguồn audio')),ontimeout:()=>finish(Error('Tải audio quá thời gian')),onabort:abort});}catch(e){finish(e);}
         });
@@ -2283,7 +2284,12 @@
         const items=j.data.dash.audio.filter(a=>a.baseUrl||a.base_url).sort((a,b)=>(Number(a.bandwidth)||0)-(Number(b.bandwidth)||0));
         for(const a of items){const urls=[];for(const raw of [a.baseUrl||a.base_url,...(a.backupUrl||a.backup_url||[])]){
             const url=asrDirectUrl(raw);if(url&&/(^|\.)(bilivideo\.com|bilivideo\.cn|hdslb\.com)$/.test(new URL(url).hostname)&&!urls.includes(url))urls.push(url);
-        }if(urls.length)return {url:urls[0],urls,bilibili:true};}
+        }if(urls.length){
+            const base=a.SegmentBase||a.segment_base||a.segmentBase;
+            const range=String(base?.indexRange||base?.index_range||'').match(/^([0-9]+)-([0-9]+)$/);
+            const indexEnd=range&&+range[1]<=+range[2]&&+range[2]<1048576?+range[2]+1:null;
+            return {url:urls[0],urls,bilibili:true,indexEnd};
+        }}
         throw Error('Không tìm thấy CDN audio Bilibili được hỗ trợ');
     }
     // Read normal DASH byte ranges; validate contiguous coverage before decoding.
@@ -2346,6 +2352,151 @@
         return {blob:blob.type===mime?blob:new Blob([blob],{type:mime}),filename:info.filename};
     }
 
+    // Single-track, unencrypted AAC DASH. All byte intervals are half-open.
+    function asrBoxes(bytes){
+        const boxes=[],view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+        for(let i=0;i<bytes.length;){
+            const size=view.getUint32(i);
+            if(size<8||i+size>bytes.length||boxes.length>=4096)throw Error('Cấu trúc hộp MP4 không hỗ trợ');
+            const type=String.fromCharCode(...bytes.subarray(i+4,i+8));
+            boxes.push({type,offset:i,bytes:bytes.subarray(i,i+size),view:new DataView(bytes.buffer,bytes.byteOffset+i,size)});
+            i+=size;
+        }
+        return boxes;
+    }
+    function asrDashIndex(bytes,duration){
+        const top=asrBoxes(bytes),sidx=top.find(b=>b.type==='sidx');
+        if(!sidx||!top.some(b=>b.type==='moov'))throw Error('Thiếu moov hoặc SIDX');
+        const v=sidx.view,version=v.getUint8(8),scale=v.getUint32(16);
+        if(version>1||!scale)throw Error('SIDX không hợp lệ');
+        let pos=20;
+        const read=()=>{const n=version?Number(v.getBigUint64(pos)):v.getUint32(pos);pos+=version?8:4;return n;};
+        const first=read(),skip=read(),count=v.getUint16(pos+2);pos+=4;
+        let offset=sidx.offset+v.byteLength+skip,ticks=0;
+        const refs=[];
+        for(let i=0;i<count;i++,pos+=12){
+            const size=v.getUint32(pos),length=v.getUint32(pos+4);
+            if(!size||size>=0x80000000||!length||!Number.isSafeInteger(offset+size)||length/scale>60)throw Error('SIDX phân cấp hoặc đoạn DASH không hỗ trợ');
+            const from=Math.round(ticks*16000/scale);ticks+=length;
+            const to=Math.round(ticks*16000/scale);
+            if(to<=from)throw Error('Thời lượng DASH không hợp lệ');
+            refs.push({from,to,start:offset,end:offset+size});offset+=size;
+        }
+        if(!count||first/scale>0.25||Math.abs(ticks/scale-duration)>2)throw Error('Timeline audio DASH không khớp video');
+        return {top,refs,samples:refs.at(-1).to};
+    }
+    // Remux complete samples into a short, self-contained M4A for decodeAudioData.
+    // No AAC re-encoding and no dependence on browser support for standalone fragments.
+    function asrDashM4a(top,data,absolute,expected){
+        const fail=()=>{throw Error('DASH cần một track AAC rõ, với bảng mẫu và thời gian liên tục');};
+        const one=(list,type)=>{const items=list.filter(b=>b.type===type);if(items.length!==1)fail();return items[0];};
+        const children=(list,type)=>asrBoxes(one(list,type).bytes.subarray(8));
+        const moov=children(top,'moov'),trak=children(moov,'trak'),mdia=children(trak,'mdia'),minf=children(mdia,'minf');
+        const stsd=one(children(minf,'stbl'),'stsd'),trex=one(children(moov,'mvex'),'trex').view;
+        if(stsd.view.getUint32(12)!==1||stsd.view.getUint32(20)!==0x6d703461)fail();
+        const mvhd=one(moov,'mvhd'),mdhd=one(mdia,'mdhd'),tkhd=one(trak,'tkhd');
+        const scale=b=>b.view.getUint32(b.view.getUint8(8)?28:20);
+        const hz=scale(mdhd),movieHz=scale(mvhd);
+        if(!hz||!movieHz)fail();
+        const sizes=[],runs=[],payload=[],boxes=asrBoxes(data);
+        let ticks=0,origin;
+        for(const moof of boxes.filter(b=>b.type==='moof')){
+            const traf=children(asrBoxes(moof.bytes.subarray(8)),'traf');
+            const h=one(traf,'tfhd').view,flags=h.getUint32(8),d=one(traf,'tfdt').view;
+            const time=d.getUint8(8)?Number(d.getBigUint64(12)):d.getUint32(12);
+            origin??=time;
+            if(!Number.isSafeInteger(time)||time!==origin+ticks||h.getUint32(12)!==trex.getUint32(12))fail();
+            let i=16,base=moof.offset;
+            if(flags&1){base=Number(h.getBigUint64(i))-absolute;i+=8;}
+            if(flags&2){if(h.getUint32(i)!==1)fail();i+=4;}
+            const duration=flags&8?h.getUint32(i):trex.getUint32(20);if(flags&8)i+=4;
+            const size=flags&16?h.getUint32(i):trex.getUint32(24);
+            const tr=one(traf,'trun').view,f=tr.getUint32(8),n=tr.getUint32(12);
+            if(!(f&1)||!n||n>65536||f&0x800)fail();
+            const start=base+tr.getInt32(16);
+            let end=start,j=20+(f&4?4:0);
+            for(let k=0;k<n;k++){
+                const delta=f&256?tr.getUint32(j):duration;if(f&256)j+=4;
+                const len=f&512?tr.getUint32(j):size;if(f&512)j+=4;
+                if(f&1024)j+=4;
+                if(!delta||!len||j>tr.byteLength||sizes.length>=65536)fail();
+                sizes.push(len);end+=len;ticks+=delta;
+                if(runs.at(-1)===delta)runs[runs.length-2]++;else runs.push(1,delta);
+            }
+            if(!boxes.some(b=>b.type==='mdat'&&start>=b.offset+8&&end<=b.offset+b.bytes.length))fail();
+            payload.push(data.subarray(start,end));
+        }
+        if(!sizes.length||Math.abs(ticks/hz-expected/16000)>.08)fail();
+        const words=values=>{const bytes=new Uint8Array(values.length*4),v=new DataView(bytes.buffer);values.forEach((x,i)=>v.setUint32(4*i,x));return bytes;};
+        const box=(name,...parts)=>new Blob([words([8+parts.reduce((n,x)=>n+(x.size??x.byteLength),0)]),name,...parts]);
+        const timed=(item,length)=>{
+            const bytes=item.bytes.slice(),v=new DataView(bytes.buffer),wide=v.getUint8(8),at=(wide?32:24)+(item.type==='tkhd'?4:0);
+            if(wide)v.setBigUint64(at,BigInt(length));else v.setUint32(at,length);
+            return bytes;
+        };
+        const ftyp=one(top,'ftyp').bytes,movieTicks=Math.round(ticks*movieHz/hz);
+        const tables=box('stbl',stsd.bytes,box('stts',words([0,runs.length/2,...runs])),
+            box('stsc',words([0,1,1,sizes.length,1])),box('stsz',words([0,0,sizes.length,...sizes])),
+            box('stco',words([0,1,ftyp.length+8])));
+        const media=box('mdia',timed(mdhd,ticks),one(mdia,'hdlr').bytes,
+            box('minf',one(minf,'smhd').bytes,one(minf,'dinf').bytes,tables));
+        // Put moov first so non-seekable decoders can read the sample tables.
+        const header=box('moov',timed(mvhd,movieTicks),box('trak',timed(tkhd,movieTicks),media));
+        // stco is the final child of stbl/minf/mdia/trak/moov and has one offset.
+        return new Blob([ftyp,header.slice(0,-4),words([ftyp.length+header.size+8]),
+            box('mdat',...payload)],{type:'audio/mp4'});
+    }
+    async function asrDashRange(source,start,end,signal,parentId){
+        if(!Number.isSafeInteger(end)||start<0||end<=start||end-start>ASR_MAX_BYTES)throw Error('Range DASH không hợp lệ hoặc vượt 64 MiB');
+        let last;
+        for(const url of source.urls){
+            try{
+                const r=await asrGmGet(url,signal,()=>{},{range:[start,end-1],returnMeta:true,referer:true,parentId,exactRange:true});
+                asrCheck(signal);
+                const m=r.headers.match(/^content-range:\s*bytes\s+(\d+)-(\d+)\/(\d+)\s*$/im);
+                if(r.status!==206||!m||+m[1]!==start||+m[2]!==end-1||+m[3]<end||r.blob.size!==end-start||
+                    !Number.isSafeInteger(+m[3])||source.total&&source.total!==+m[3])throw Error('CDN không trả đúng Range DASH');
+                source.total=+m[3];
+                return new Uint8Array(await r.blob.arrayBuffer());
+            }catch(error){asrCheck(signal);last=error;}
+        }
+        throw last||Error('Không có CDN DASH');
+    }
+    async function asrDashOpen(source,duration,signal,parentId){
+        const bytes=await asrDashRange(source,0,source.indexEnd,signal,parentId);
+        asrCheck(signal);
+        const index=asrDashIndex(bytes,duration);
+        if(index.refs.at(-1).end>source.total)throw Error('SIDX vượt kích thước audio');
+        return {source,...index};
+    }
+    async function asrDashWindow(reader,from,to,signal,report){
+        const trace=typeof traceBegin==='function'?traceBegin({kind:'media',name:'DASH '+(from/16000).toFixed(1)+'–'+(to/16000).toFixed(1)+'s',phase:'request'}):null;
+        try{
+            const a=reader.refs.find(r=>r.to>from),b=reader.refs.find(r=>r.to>=to);
+            if(!a||!b||b.end-a.start>ASR_MAX_BYTES||to<=from||to-from>120*16000)throw Error('Đoạn nằm ngoài timeline DASH');
+            report('Tải DASH '+(from/16000).toFixed(1)+'–'+(to/16000).toFixed(1)+'s');
+            const cached=reader.tail?.start===a.start?reader.tail:null;
+            const start=cached?cached.end:a.start;
+            const next=start<b.end?await asrDashRange(reader.source,start,b.end,signal,trace):null;
+            asrCheck(signal);
+            if(trace)tracePhase(trace,'local');
+            const data=cached?new Uint8Array(await new Blob([cached.bytes,...(next?[next]:[])]).arrayBuffer()):next;
+            reader.tail={start:b.start,end:b.end,bytes:data.slice(b.start-a.start)};
+            const m4a=asrDashM4a(reader.top,data,a.start,b.to-a.from);
+            if(trace)tracePhase(trace,'decode');
+            const pcm=await asrDecodeAudio(m4a,signal);
+            asrCheck(signal);
+            if(Math.abs(pcm.length-(b.to-a.from))>1024)throw Error('Độ dài PCM không khớp với DASH');
+            const output=new Float32Array(to-from);
+            output.set(pcm.subarray(from-a.from,to-a.from));
+            if(trace)traceEnd(trace,'success',{bytes:next?.length??0});
+            return output;
+        }catch(error){
+            if(trace)traceEnd(trace,error.name==='AbortError'?'abort':'error',{error:error.message});
+            throw error;
+        }
+    }
+
     // Two bounded slots per origin: original audio and resumable transcription.
     // IndexedDB failure must never prevent a manually requested transcription.
     let asrVolatileProgress=null;
@@ -2383,7 +2534,7 @@
         asrCheck(signal);return context;
     }
     async function asrRequestSegment(p,blob,from,to,signal,report,state={}){
-        const context=state.jobId?{}:await asrAudioContext(p,blob,signal);
+        const context=state.jobId||state.ambiguous||state.terminal?{}:await asrAudioContext(p,blob,signal);
         context.traceId=state.traceId;
         const result=await requestAsrResult(p,context,signal,report,state);asrCheck(signal);const spec=p.polling?p.requests?.status:p.requests?.asr;
         try{return asrTimestampCues(result,from,to,spec?.timeUnit,spec?.cueFields);}
@@ -2425,6 +2576,13 @@
             }finally{state.dispose?.();sr.dispose?.();}
         }finally{await session.release();}
     }
+    function asrQuietCut(scores,from,to){
+        // Prefer a >= 320 ms quiet run in the final 20% of each chunk.
+        const min=Math.ceil((from+(to-from)*0.8)/512),max=Math.floor(to/512);
+        let best=0,run=0;
+        for(let i=min;i<max;i++){if(scores[i]<0.35){run++;if(run>=10)best=(i-4)*512;}else run=0;}
+        return best>from&&best<=to?best:to;
+    }
     function asrPlanChunks(samples,seconds,scores=null,startupSeconds=0,position=0){
         const size=Math.max(1,Math.round(seconds*16000)),chunks=[];
         // Only a fresh plan is partitioned. Keep one second of lead-in at a mid-video start.
@@ -2438,11 +2596,7 @@
             }
             let to=Math.min(samples,from+length);
             if(scores&&to<samples&&to!==anchor){
-                // Prefer a >= 320 ms quiet run in the final 20% of each chunk.
-                const min=Math.ceil((from+length*0.8)/512),max=Math.floor(to/512);
-                let best=0,run=0;
-                for(let i=min;i<max;i++){if(scores[i]<0.35){run++;if(run>=10)best=(i-4)*512;}else run=0;}
-                if(best>from&&best<=to)to=best;
+                to=asrQuietCut(scores,from,to);
             }
             chunks.push({from,to});from=to;
         }return chunks;
@@ -2495,7 +2649,7 @@
         state.traceId=traceId;
         try{
             report('ASR '+(index+1)+'/'+plan.length+' · '+(from/16000).toFixed(1)+'–'+(to/16000).toFixed(1)+'s · '+p.displayName+' · model '+p.model);
-            const blob=state.jobId?null:asrWav(pcm.subarray(from,to)),cues=await asrRequestSegment(p,blob,from,to,signal,text=>report('#'+(index+1)+' '+text),state);
+            const blob=state.jobId||state.ambiguous||state.terminal?null:asrWav(pcm.windowPcm||pcm.subarray(from,to)),cues=await asrRequestSegment(p,blob,from,to,signal,text=>report('#'+(index+1)+' '+text),state);
             if(typeof traceEnd==='function')traceEnd(traceId,'success');return cues;
         }catch(error){
             if(typeof traceEnd==='function')traceEnd(traceId,error.name==='AbortError'?'abort':error.code==='SERVICE_COOLDOWN'?'deferred':'error',{error:serviceRedact(error.message||String(error),p),status:error.status});
@@ -2556,7 +2710,7 @@
             report('Đang xác định video…');const info=mediaInfo?.key===key?mediaInfo:await siteAdapter.getMedia(valid);check();
             if(mediaInfo?.key!==key)mediaInfo={...info,key};
             report('Video '+Math.round(info.duration)+' giây');
-            if(!Number.isFinite(info.duration)||info.duration<=0||info.duration>ASR_MAX_SECONDS)throw Object.assign(Error('ASR thử nghiệm: tối đa 10 phút'),{retryable:false});
+            if(!Number.isFinite(info.duration)||info.duration<=0)throw Object.assign(Error('Thời lượng video không hợp lệ'),{retryable:false});
             // Retain the existing single-model signature: old exact plans stay resumable.
             // A legacy checkpoint with multiple models has unknown provenance and is not reused.
             const sourceKey=asrSourceKey(info);let signature=JSON.stringify([sourceKey,'api-v1',[[primary.id,primary.revision]],chunk,info.duration,...(vad==='off'?[]:[vad,asrVadVersion])]);
@@ -2577,29 +2731,45 @@
                 firstCue=traceBegin({kind:'asr',provider:primary,scope:'job',metric:checkpoint?.parts?.some(x=>x.cues?.length)||checkpoint?.cues?.length?'cachedCue':'firstCue',name:'Tới phụ đề đầu tiên',phase:'local'});
                 prepare=traceBegin({kind:'local',name:'Chuẩn bị audio ASR',phase:'local'});
             }
-            let plan=checkpoint?.plan,pcm=null;
+            let plan=checkpoint?.plan,pcm=null,reader=null,dash=!!checkpoint?.dash;
+            if(checkpoint&&!validPlan(plan,checkpoint.samples)&&checkpoint.jobs?.length)
+                throw Object.assign(Error('Checkpoint hỏng. Dừng để tránh gửi trùng job ASR.'),{retryable:false});
             if(!checkpoint?.complete||!validPlan(plan,checkpoint.samples)){
-                const cached=await asrCacheAccess('audio');check();let blob=cached?.key===sourceKey?cached.blob:null;
-                if(blob)report('Dùng audio cache '+(blob.size/1048576).toFixed(1)+' MiB');
-                if(!blob){
-                    if(typeof traceBegin==='function')sourceTrace=traceBegin({parentId:prepare,kind:'media',name:'Tìm và tải audio nguồn',phase:'request'});
-                    report('Đang tìm audio nguồn…');const source=await asrResolveAudio(info,signal,sourceTrace);check();blob=await asrDownloadAudio(source,signal,n=>report('Tải audio '+(n/1048576).toFixed(1)+' MiB'),report,sourceTrace);check();
-                    if(sourceTrace){traceEnd(sourceTrace,'success',{bytes:blob.size});sourceTrace=null;}
-                    await asrCacheAccess('audio',{key:sourceKey,blob});check();
+                let source;
+                if(!checkpoint&&info.bvid&&info.cid){
+                    source=await asrResolveAudio(info,signal,prepare);check();
+                    if(source.indexEnd){
+                        reader=await asrDashOpen(source,info.duration,signal,prepare);check();
+                        dash=true;
+                        plan=asrPlanChunks(reader.samples,vad==='off'?chunk:chunk*.8,null,Math.min(6,chunk),video?.currentTime||0);
+                    }
                 }
-                const decodeTrace=typeof traceBegin==='function'?traceBegin({parentId:prepare,kind:'local',name:'Giải mã PCM 16 kHz',phase:'local'}):null;
-                report('Đang giải mã PCM 16 kHz…');
-                try{pcm=await asrDecodeAudio(blob,signal);check();if(typeof traceEnd==='function')traceEnd(decodeTrace,'success');}
-                catch(error){if(typeof traceEnd==='function')traceEnd(decodeTrace,error.name==='AbortError'?'abort':'error',{error:error.message});throw error;}
-                report('PCM sẵn sàng: '+(pcm.length/16000).toFixed(1)+' giây');
-                if(checkpoint?.jobs?.length&&(!validPlan(plan,pcm.length)||checkpoint.samples!==pcm.length))
-                    throw Object.assign(Error('Audio hoặc ranh giới đoạn đã thay đổi. Dừng để tránh gửi trùng job ASR.'),{retryable:false});
-                if(checkpoint?.samples!==pcm.length)checkpoint=null;
-                plan=checkpoint?.plan;
-                if(!validPlan(plan,pcm.length)){
-                    checkpoint=null;const vadTrace=typeof traceBegin==='function'?traceBegin({parentId:prepare,kind:'local',name:vad==='off'?'Chia đoạn ASR':'VAD '+vad,phase:'local'}):null;
-                    try{plan=await asrVadPlan(pcm,chunk,vad,signal,report,Math.min(6,chunk),video?.currentTime||0);check();if(typeof traceEnd==='function')traceEnd(vadTrace,'success');}
-                    catch(error){if(typeof traceEnd==='function')traceEnd(vadTrace,error.name==='AbortError'?'abort':'error',{error:error.message});throw error;}
+                if(dash){
+                    report('ASR theo timeline DASH · '+plan.length+' đoạn · tải theo vị trí phát');
+                }else{
+                    if(info.duration>ASR_MAX_SECONDS)throw Object.assign(Error('Nguồn thiếu chỉ mục DASH tương thích. Giải mã toàn tệp chỉ hỗ trợ tối đa 10 phút.'),{retryable:false});
+                    const cached=await asrCacheAccess('audio');check();let blob=cached?.key===sourceKey?cached.blob:null;
+                    if(blob)report('Dùng audio cache '+(blob.size/1048576).toFixed(1)+' MiB');
+                    if(!blob){
+                        if(typeof traceBegin==='function')sourceTrace=traceBegin({parentId:prepare,kind:'media',name:'Tìm và tải audio nguồn',phase:'request'});
+                        report('Đang tìm audio nguồn…');source??=await asrResolveAudio(info,signal,sourceTrace);check();blob=await asrDownloadAudio(source,signal,n=>report('Tải audio '+(n/1048576).toFixed(1)+' MiB'),report,sourceTrace);check();
+                        if(sourceTrace){traceEnd(sourceTrace,'success',{bytes:blob.size});sourceTrace=null;}
+                        await asrCacheAccess('audio',{key:sourceKey,blob});check();
+                    }
+                    const decodeTrace=typeof traceBegin==='function'?traceBegin({parentId:prepare,kind:'local',name:'Giải mã PCM 16 kHz',phase:'local'}):null;
+                    report('Đang giải mã PCM 16 kHz…');
+                    try{pcm=await asrDecodeAudio(blob,signal);check();if(typeof traceEnd==='function')traceEnd(decodeTrace,'success');}
+                    catch(error){if(typeof traceEnd==='function')traceEnd(decodeTrace,error.name==='AbortError'?'abort':'error',{error:error.message});throw error;}
+                    report('PCM sẵn sàng: '+(pcm.length/16000).toFixed(1)+' giây');
+                    if(checkpoint?.jobs?.length&&(!validPlan(plan,pcm.length)||checkpoint.samples!==pcm.length))
+                        throw Object.assign(Error('Audio hoặc ranh giới đoạn đã thay đổi. Dừng để tránh gửi trùng job ASR.'),{retryable:false});
+                    if(checkpoint?.samples!==pcm.length)checkpoint=null;
+                    plan=checkpoint?.plan;
+                    if(!validPlan(plan,pcm.length)){
+                        checkpoint=null;const vadTrace=typeof traceBegin==='function'?traceBegin({parentId:prepare,kind:'local',name:vad==='off'?'Chia đoạn ASR':'VAD '+vad,phase:'local'}):null;
+                        try{plan=await asrVadPlan(pcm,chunk,vad,signal,report,Math.min(6,chunk),video?.currentTime||0);check();if(typeof traceEnd==='function')traceEnd(vadTrace,'success');}
+                        catch(error){if(typeof traceEnd==='function')traceEnd(vadTrace,error.name==='AbortError'?'abort':'error',{error:error.message});throw error;}
+                    }
                 }
             }
             if(prepare){traceEnd(prepare,'success');prepare=null;tracePhase(firstCue,'execute');}
@@ -2620,12 +2790,56 @@
             const save=()=>{
                 const jobs=[...remote].filter(([index])=>!parts.has(index)).map(([index,state])=>({index,jobId:state.jobId||'',acceptedAt:state.acceptedAt||0,submittedAt:state.submittedAt||0,deadlineAt:state.deadlineAt||0,ambiguous:!!state.ambiguous,terminal:!!state.terminal,terminalMessage:state.terminalMessage||'',expired:!!state.expired}));
                 const failures=[...failed].map(([index,state])=>({index,count:state.count,until:Number.isFinite(state.until)?state.until:0,blocked:state.blocked,code:state.error?.code,message:serviceRedact(state.error?.message||'',primary)}));
-                const snapshot={signature,samples:plan.at(-1).to,plan,parts:[...parts].map(([index,cues])=>({index,cues})),jobs,failures,complete:parts.size===plan.length};
+                const snapshot={signature,dash,samples:plan.at(-1).to,plan:plan.map(x=>({...x})),parts:[...parts].map(([index,cues])=>({index,cues})),jobs,failures,complete:parts.size===plan.length};
                 write=write.then(async()=>{
                     const saved=await asrCacheAccess('progress',snapshot);
                     if(!saved&&!job.storageWarning){job.storageWarning=true;report('Không lưu được checkpoint trên đĩa. Giữ tab mở để tiếp tục ASR.');}
                 });return write;
             };
+            // Serialize local range/decode work while remote jobs run concurrently.
+            let loading=null;
+            const planVad=JSON.parse(signature)[5]||'off';
+            async function runPart(index,state){
+                if(!dash||state.jobId||state.ambiguous||state.terminal)
+                    return asrProcessPart(pcm,plan,index,primary,signal,report,state);
+                const local=new AbortController(),abort=()=>local.abort();
+                signal.addEventListener('abort',abort,{once:true});loading={index,abort};
+                let windowPcm;
+                try{
+                    if(!reader){
+                        const source=await asrResolveAudio(info,local.signal);
+                        if(!source.indexEnd)throw Error('Thiếu chỉ mục DASH để tiếp tục');
+                        reader=await asrDashOpen(source,info.duration,local.signal);
+                    }
+                    if(reader.samples!==plan.at(-1).to)throw Error('Timeline DASH đã thay đổi');
+                    const part=plan[index],next=plan[index+1];
+                    windowPcm=await asrDashWindow(reader,part.from,part.to,local.signal,report);
+                    asrCheck(local.signal);check();
+                    if(planVad!=='off'&&!part.fixed&&next&&!next.fixed&&!parts.has(index+1)&&!remote.has(index+1)){
+                        const trace=typeof traceBegin==='function'?traceBegin({kind:'local',phase:'vad',name:'VAD '+planVad}):null;
+                        try{
+                            const scores=planVad==='rms'?asrRmsScores(windowPcm):await asrSileroScores(windowPcm,local.signal,report);
+                            asrCheck(local.signal);check();
+                            const cut=asrQuietCut(scores,0,windowPcm.length);
+                            if(cut<windowPcm.length){
+                                next.from=part.to=part.from+cut;
+                                windowPcm=windowPcm.subarray(0,cut);
+                            }
+                            if(trace)traceEnd(trace,'success');
+                        }catch(error){if(trace)traceEnd(trace,local.signal.aborted?'abort':'error',{error:error.message});throw error;}
+                    }
+                    asrCheck(local.signal);check();
+                    part.fixed=true;
+                    if(!asrWindowIndices(plan,video?.currentTime||0,asrAheadSeconds()).includes(index))throw Object.assign(Error('Đã tua'),{name:'AbortError'});
+                }catch(error){
+                    if(error.status===403||error.status===410)reader=null;
+                    if(local.signal.aborted)asrCheck(local.signal);
+                    throw error;
+                }finally{loading=null;signal.removeEventListener('abort',abort);}
+                const task=asrProcessPart({windowPcm},plan,index,primary,signal,report,state);
+                asrDispatch(job);
+                return task;
+            }
             job.retry=()=>{
                 for(const [index,state] of remote){if(pending.has(index))continue;if(state.ambiguous||state.terminal)remote.delete(index);else{state.expired=false;state.deadlineAt=0;}}
                 for(const index of failed.keys())if(!pending.has(index))failed.delete(index);
@@ -2647,6 +2861,7 @@
                     if(settled)return;if(!valid()){onAbort();return;}
                     if(parts.size===plan.length&&!pending.size){finish();return;}
                     const wanted=asrWindowIndices(plan,video?.currentTime||0,asrAheadSeconds()),limit=Math.min(asrParallel(),adaptiveLimit,Math.max(1,primary.limits?.concurrency||2)),needsAction=[...failed.values()].some(f=>f.blocked);
+                    if(loading&&!wanted.includes(loading.index))loading.abort();
                     let waiting='';
                     const firstGap=wanted.find(i=>!parts.has(i)),headWaiting=(failed.get(firstGap)?.until||0)>Date.now();
                     // Accepted jobs keep their handles across seek/retry; only missing parts POST.
@@ -2656,12 +2871,13 @@
                         const failure=failed.get(index);if(failure?.blocked){waiting='ASR cần xử lý lỗi · nhấn Thử lại hoặc Đổi model';continue;}
                         if((failure?.until||0)>Date.now()){waiting='ASR chờ thử lại';continue;}
                         const state=remote.get(index)||{};
+                        if(loading&&!state.jobId)continue;
                         if(headWaiting&&!state.jobId&&!needsAction)continue;
                         if(needsAction&&!state.jobId){waiting='ASR cần xử lý lỗi · nhấn Thử lại hoặc Đổi model';continue;}
                         const route=state.jobId?{...primary,id:(primary.modelId||primary.id)+'::status',modelId:primary.modelId||primary.id}:primary,health=serviceHealthStatus(route);
                         if(!health.available){waiting='ASR chờ dịch vụ · '+health.label;if(typeof serviceProblem==='function')serviceProblem('asr',route,serviceUnavailableError(route));continue;}
                         idle='';state.onChange=save;remote.set(index,state);
-                        const task=asrProcessPart(pcm,plan,index,primary,signal,report,state).then(async cues=>{
+                        const task=runPart(index,state).then(async cues=>{
                             check();parts.set(index,cues);failed.delete(index);remote.delete(index);
                             if(!firstSuccess){firstSuccess=true;adaptiveLimit=Math.min(2,asrParallel());}
                             else if(++successes>=3){successes=0;adaptiveLimit=Math.min(asrParallel(),adaptiveLimit+1);}
@@ -3068,11 +3284,10 @@
     function processSpeech(t,now,metricsVisible){
         if(!enabled||video.seeking){if(metricsVisible)$('audioStats').textContent=enabled?'Đang tua':'TTS đang tắt';return;}
         if(now>=nextAudio){nextAudio=now+350;audioPrefetch(t);}
-        if(active&&utterance&&speechDeadline&&now>speechDeadline&&!video.paused&&!buffering){stop();errors++;if(typeof uiPageVisible!=='function'||uiPageVisible('engine'))$('voiceStatus').textContent='System TTS timeout';}
+        if(active&&utterance&&speechDeadline&&now>speechDeadline&&((!video.paused&&!buffering)||video.ended)){stop();errors++;if(typeof uiPageVisible!=='function'||uiPageVisible('engine'))$('voiceStatus').textContent='System TTS timeout';}
         if(active){
-            // A delayed callback must never play an old sentence over the next
-            // one. The permitted gap is included in this deadline.
-            if(!video.paused&&!buffering&&t>=syncCueWindow(active).deadline+.06){stop(false);skippedLate++;}
+            // Let Web Speech finish, then skip expired cues. Cached audio keeps its deadline.
+            if(!utterance&&!video.paused&&!buffering&&t>=syncCueWindow(active).deadline+.06){stop(false);skippedLate++;}
             else{syncUpdateActive(t);updateSync(t,audioPlayer?.playbackRate??utterance?.rate??1);return;}
         }
         syncIdle(t);updateSync(t,lastSyncRate);
@@ -3101,12 +3316,18 @@
         volumechange:onVideoVolumeChange,
         timeupdate:()=>{renderVideoControls();wake();},
         durationchange:()=>{renderVideoControls();wake();},loadedmetadata:()=>{renderVideoControls();wake();},play:()=>{if(typeof stopVoicePreviews==='function')stopVoicePreviews();else if(typeof stopBufferPreview==='function')stopBufferPreview();if(typeof $==='function')$('wvServiceManager')?.stopTests?.();renderVideoControls();wake();},ratechange:onVideoRateChange,
-        pause:()=>{renderVideoControls();syncPauseSpeech();if(utterance)synth.pause();if(audioPlayer)audioPlayer.pause();wake();},
+        pause:()=>{renderVideoControls();if(video?.ended&&utterance)return;syncPauseSpeech();if(utterance)synth.pause();if(audioPlayer)audioPlayer.pause();wake();},
         playing:()=>{buffering=false;hold=null;syncResumeSpeech();if(utterance)synth.resume();if(audioPlayer){const p=audioPlayer;p.play().catch(e=>{if(e?.name==='AbortError'&&(video?.paused||buffering))return;if(audioPlayer===p){stop(false);errors++;}});}wake();},
         waiting:()=>{buffering=true;syncPauseSpeech();if(utterance)synth.pause();if(audioPlayer)audioPlayer.pause();wake();},
         seeking:()=>{if(typeof stopVoicePreviews==='function')stopVoicePreviews();if(typeof $==='function')$('wvServiceManager')?.stopTests?.();syncStartSeek();if(typeof runtimeMediaSeeked==='function')runtimeMediaSeeked();invalidateTranslation();stop(false);reposition();wake();},
         seeked:()=>{buffering=false;syncStartSeek();reposition();syncEndSeek();wake();},
-        ended:()=>{stop(false);renderVideoControls();wake();}
+        ended:()=>{
+            // A natural media end may emit pause before ended. Finish only an
+            // utterance already started, without ever calling video.play().
+            if(utterance&&syncSpeech?.audible){syncResumeSpeech();synth.resume();restoreVideoRate();restoreDucking();}
+            else stop(false);
+            renderVideoControls();wake();
+        }
     };
 
     function refreshTranslationServiceOptions(initial=false){
@@ -3501,7 +3722,7 @@
         const asrConfig=make('label','','ASR: độ dài đoạn tối đa (giây)');const chunk=make('input');chunk.id='wvAsrChunk';Object.assign(chunk,{type:'number',min:5,max:120,step:5,value:asrChunkSeconds()});asrConfig.append(chunk);contents['buffer-config'].prepend(asrConfig);
         const aheadLabel=make('label','','ASR: buffer trước (giây)'),ahead=make('input'),parallelLabel=make('label','','ASR: job song song'),parallel=make('input');Object.assign(ahead,{type:'number',min:30,max:600,step:30,value:asrAheadSeconds()});Object.assign(parallel,{type:'number',min:1,max:8,step:1,value:asrParallel()});aheadLabel.append(ahead);parallelLabel.append(parallel);asrConfig.after(aheadLabel,parallelLabel);ahead.onchange=()=>{try{localStorage.setItem('wv-asr-ahead',String(Math.max(30,Math.min(600,Number(ahead.value)||180))));}catch{}ahead.value=asrAheadSeconds();asrDispatch(asrJob);};parallel.onchange=()=>{try{localStorage.setItem('wv-asr-parallel',String(Math.max(1,Math.min(8,Math.round(Number(parallel.value)||4)))));}catch{}parallel.value=asrParallel();asrDispatch(asrJob);};
         const vadLabel=make('label','','VAD: điểm cắt audio'),vadSelect=make('select');vadSelect.id='wvAsrVad';for(const [id,name] of [['off','Tắt · Đoạn cố định'],['rms','RMS · Khoảng lặng'],['silero','Silero VAD · WASM (thử nghiệm)']])vadSelect.add(new Option(name,id));vadSelect.value=asrVadMode();vadLabel.append(vadSelect);asrConfig.after(vadLabel);
-        const vadNote=make('small','','Kế hoạch mới ưu tiên tối đa 6 giây gần vị trí phát. Job đã gửi giữ ranh giới cũ. Tăng số job dần sau thành công, luôn theo giới hạn model. Silero tải khi dùng; lỗi sẽ báo để bạn tự chọn lại. Audio gửi dạng WAV 16 kHz.');vadLabel.after(vadNote);
+        const vadNote=make('small','','DASH có chỉ mục tải theo vị trí phát. Nguồn giải mã toàn tệp giới hạn 10 phút. Đoạn đầu tối đa 6 giây. Job đã gửi giữ ranh giới cũ. Tăng số job dần sau thành công, luôn theo giới hạn model. Silero tải khi dùng; lỗi sẽ báo để bạn tự chọn lại. Audio gửi dạng WAV 16 kHz.');vadLabel.after(vadNote);
         vadSelect.onchange=()=>{try{localStorage.setItem('wv-asr-vad',vadSelect.value);}catch{}cancelAsr();asrReport('Đã đổi VAD; nhấn Bắt đầu để tạo phụ đề mới');};
         chunk.onchange=()=>{chunk.value=String(Math.max(5,Math.min(120,Number(chunk.value)||30)));try{localStorage.setItem('wv-asr-chunk',chunk.value);}catch{}cancelAsr();};
         refreshSubtitleApiOptions();refreshAsrOptions();
