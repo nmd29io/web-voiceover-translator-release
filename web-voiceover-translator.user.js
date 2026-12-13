@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web Voice-over Translator (Preview)
 // @namespace    https://github.com/nmd29io/web-voiceover-translator
-// @version      0.1.66
+// @version      0.1.67
 // @author       nmd29io
 // @description  Subtitle translation and synchronized voice-over for web videos.
 // @homepageURL  https://github.com/nmd29io/web-voiceover-translator-release
@@ -36,7 +36,7 @@
 
 (function () {
     'use strict';
-    const VERSION = '0.1.66';
+    const VERSION = '0.1.67';
 
     // With @grant, the script runs in an isolated sandbox.
     // Use unsafeWindow to access page data and hook fetch/XHR.
@@ -515,26 +515,26 @@
     // Runtime measurements are independent of the optional diagnostic history.
     const perfGroups=new Map(),perfActive=new Map();
     function perfClock(){return typeof performance!=='undefined'&&typeof performance.now==='function'?performance.now():Date.now();}
-    function perfGroupKey(meta){return JSON.stringify([meta.kind||'local',meta.service||'',meta.model||'',meta.scope||'operation']);}
+    function perfGroupKey(meta){return JSON.stringify([meta.kind||'local',meta.service||'',meta.model||'',meta.scope||'operation',meta.method||'',meta.metric||'']);}
     function perfBegin(id,meta){
-        if(!id)return;const key=perfGroupKey(meta);perfActive.set(id,{key,kind:meta.kind||'local',service:meta.service||'',model:meta.model||'',scope:meta.scope||'operation'});
+        if(!id)return;const key=perfGroupKey(meta);perfActive.set(id,{key,metric:meta.metric||'',method:meta.method||'',kind:meta.kind||'local',service:meta.service||'',model:meta.model||'',scope:meta.scope||'operation'});
         // Diagnostics never retain an unbounded set after a failed integration.
         if(perfActive.size>512)perfActive.delete(perfActive.keys().next().value);
     }
     function perfObserve(span){
         perfActive.delete(span.id);const key=perfGroupKey(span);let group=perfGroups.get(key);
-        if(!group){group={kind:span.kind||'local',service:span.service||'',model:span.model||'',scope:span.scope||'operation',count:0,errors:0,aborts:0,deferred:0,total:0,samples:[],last:0};perfGroups.set(key,group);}
+        if(!group){group={metric:span.metric||'',method:span.method||'',kind:span.kind||'local',service:span.service||'',model:span.model||'',scope:span.scope||'operation',count:0,errors:0,aborts:0,deferred:0,total:0,samples:[],last:0};perfGroups.set(key,group);}
         const duration=Math.max(0,Number(span.duration)||0);group.last=Number(span.end)||perfClock();
         if(span.state==='success'){group.count++;group.total+=duration;group.samples.push(duration);if(group.samples.length>128)group.samples.shift();}
         else if(span.state==='error')group.errors++;else if(span.state==='abort')group.aborts++;else if(span.state==='deferred')group.deferred++;
-        if(perfGroups.size>128)for(const old of perfGroups.keys()){if(![...perfActive.values()].some(x=>x.key===old)){perfGroups.delete(old);break;}}
+        if(perfGroups.size>128)perfGroups.delete(perfGroups.keys().next().value);
     }
     function perfSnapshot(){
         const active=[...perfActive.values()],groups=[...perfGroups.entries()].map(([key,g])=>{
             const sorted=g.samples.slice().sort((a,b)=>a-b),percentile=q=>sorted.length?sorted[Math.max(0,Math.ceil(sorted.length*q)-1)]:null;
-            return {kind:g.kind,service:g.service,model:g.model,scope:g.scope,count:g.count,errors:g.errors,aborts:g.aborts,deferred:g.deferred,mean:g.count?g.total/g.count:null,p50:percentile(.5),p95:percentile(.95),sampleCount:sorted.length,active:active.filter(x=>x.key===key).length,last:g.last};
+            return {metric:g.metric,method:g.method,kind:g.kind,service:g.service,model:g.model,scope:g.scope,count:g.count,errors:g.errors,aborts:g.aborts,deferred:g.deferred,mean:g.count?g.total/g.count:null,p50:percentile(.5),p95:percentile(.95),sampleCount:sorted.length,active:active.filter(x=>x.key===key).length,last:g.last};
         });
-        for(const a of active)if(!groups.some(g=>perfGroupKey(g)===a.key))groups.push({kind:a.kind,service:a.service,model:a.model,scope:a.scope,count:0,errors:0,aborts:0,deferred:0,mean:null,p50:null,p95:null,sampleCount:0,active:active.filter(x=>x.key===a.key).length,last:0});
+        for(const a of active)if(!groups.some(g=>perfGroupKey(g)===a.key))groups.push({metric:a.metric,method:a.method,kind:a.kind,service:a.service,model:a.model,scope:a.scope,count:0,errors:0,aborts:0,deferred:0,mean:null,p50:null,p95:null,sampleCount:0,active:active.filter(x=>x.key===a.key).length,last:0});
         return {groups,active:active.length,now:perfClock()};
     }
 
@@ -564,9 +564,10 @@
         if(!result.service)result.service=traceSafeText(p.serviceName||p.name||p.serviceId||'',p,100);
         if(!result.model)result.model=traceSafeText(p.model||p.modelName||p.id||'',p,100);
         result.kind=traceKind(meta.kind,p);result.scope=['request','operation','job','local'].includes(meta.scope)?meta.scope:'operation';
+        if(['segment','resume','firstCue','firstAudio','cachedCue'].includes(meta.metric))result.metric=meta.metric;
         if(meta.method)result.method=traceSafeText(meta.method,p,12).toUpperCase();
         if(meta.path||meta.url)result.path=traceSafePath(meta.path||meta.url,p);
-        for(const field of ['status','bytes','sentBytes','audioSeconds'])if(Number.isFinite(Number(meta[field]))&&Number(meta[field])>=0)result[field]=Number(meta[field]);
+        for(const field of ['status','bytes','sentBytes','audioSeconds'])if(meta[field]!=null&&meta[field]!==''&&Number.isFinite(Number(meta[field]))&&Number(meta[field])>=0)result[field]=Number(meta[field]);
         return result;
     }
     function traceBegin(meta={}){
@@ -599,7 +600,25 @@
     function traceClear(){traceSpans.length=0;traceEvents.length=0;traceDropped=0;}
     function traceSetRecording(value){traceRecording=!!value;return traceRecording;}
     function traceExport(format='json'){
-        const snapshot=traceSnapshot();if(format!=='chrome')return JSON.stringify({version:1,clock:'performance.now (ms)',...snapshot},null,2);
+        const snapshot=traceSnapshot();
+        // Only structural fields leave the page. Provider names, paths and server messages
+        // can contain arbitrary text, even after credential redaction.
+        const models=new Map(),alias=item=>{
+            const key=JSON.stringify([item.service,item.model]);
+            if(!models.has(key))models.set(key,'M'+(models.size+1));
+            item.model=models.get(key);delete item.service;
+            if(!/^t[0-9]+$/.test(item.parentId))item.parentId='';
+        };
+        const labels=['Tới phụ đề đầu tiên','Tới audio TTS đầu tiên','Chuẩn bị audio ASR','Giải mã PCM 16 kHz','Tìm và tải audio nguồn','Gửi audio ASR','Lấy kết quả ASR','VAD silero','VAD rms','Chia đoạn ASR','Edge WebSocket'];
+        const phaseName=name=>['local','execute','poll','request','websocket','queue','decode','vad'].includes(name)?name:'other';
+        for(const span of snapshot.spans){
+            alias(span);delete span.error;delete span.path;
+            if(!['GET','POST','PUT','PATCH','DELETE','HEAD','OPTIONS'].includes(span.method))delete span.method;
+            if(!labels.includes(span.name)&&!/^Đoạn [0-9]+ · [0-9.]+–[0-9.]+s$/.test(span.name))span.name=span.method||span.kind+' '+span.scope;
+            span.phase=phaseName(span.phase);for(const phase of span.phases)phase.name=phaseName(phase.name);
+        }
+        for(const event of snapshot.events){alias(event);event.message=event.kind+' '+event.level;}
+        if(format!=='chrome')return JSON.stringify({version:1,clock:'performance.now (ms)',...snapshot},null,2);
         const traceEvents=[],kinds=[...new Set([...snapshot.spans,...snapshot.events].map(x=>x.kind))],thread=kind=>kinds.indexOf(kind)+1;
         for(const span of snapshot.spans){for(const phase of span.phases)traceEvents.push({name:span.name+' · '+phase.name,cat:span.kind,ph:'X',ts:phase.start*1000,dur:Math.max(0,(phase.end??snapshot.now)-phase.start)*1000,pid:1,tid:thread(span.kind),args:{state:span.state,service:span.service,model:span.model,method:span.method,path:span.path,status:span.status,parentId:span.parentId}});}
         for(const event of snapshot.events)traceEvents.push({name:event.message,cat:event.kind,ph:'i',s:'t',ts:event.time*1000,pid:1,tid:thread(event.kind),args:{level:event.level,count:event.count}});
@@ -1081,14 +1100,16 @@
             const request=serviceBuildRequest(p,kind,context.prompt||'',key,context);request.traceId=charge?.traceId;
             const r=await serviceHttp(p,request,signal),raw=serviceResponseText(r);
             if(['text','srt','vtt'].includes(request.responseType)||request.responseType==='auto'&&!request.responsePath&&!/^\s*[\[{]/.test(raw)&&!/json/i.test(serviceContentType(r)))return raw;
-            const {json}=serviceParseJson(r,p);
+            let json;
+            try{({json}=serviceParseJson(r,p));}
+            catch(error){error.requestSent=true;error.status=r.status;throw error;}
             if(rawResponse)return json;
             const result=request.responsePath?servicePath(json,request.responsePath):json;
             if(result===undefined)throw Error('Không tìm thấy dữ liệu theo response path');
             if(kind==='asr'&&!request.responsePath&&Array.isArray(json.segments))return json.segments;
             if(kind==='image'&&!request.responsePath){const text=json.choices?.[0]?.message?.content??json.text??json.translation;if(typeof text==='string')return text;}
             return result;
-        },{traceId:context.traceId,kind:kind==='status'?'asr':kind,name:kind==='status'?'Lấy kết quả ASR':kind==='asr'?'Gửi audio ASR':kind});
+        },{traceId:context.traceId,poll:kind==='status',kind:kind==='status'?'asr':kind,name:kind==='status'?'Lấy kết quả ASR':kind==='asr'?'Gửi audio ASR':kind});
     }
     function serviceJobDelay(ms,signal){
         return new Promise((resolve,reject)=>{if(signal?.aborted)return reject(serviceAbortError());let timer;
@@ -1119,6 +1140,7 @@
             if(q&&job.deadlineAt<=Date.now()){timedOut=true;throw problem('Hết thời gian chờ job ASR','ASR_JOB_TIMEOUT');}
             if(!job.jobId){
                 job.submittedAt=Date.now();await remember();submitting=true;
+                if(ctrl.signal.aborted)throw serviceAbortError();
                 report('Gửi ASR · '+(p.requests?.asr?.bodyType||'multipart'));
                 if(typeof tracePhase==='function')tracePhase(traceId,'execute');
                 const raw=await requestServiceData(p,'asr',context,ctrl.signal,{rawResponse:true});submitting=false;
@@ -1139,14 +1161,16 @@
                 if(!q)throw problem('Job ASR đã nhận; cần cấu hình polling để lấy kết quả','ASR_RESULT_INVALID');
                 report('Tiếp tục lấy kết quả job ASR đã nhận');
             }
+            let delay=Math.max(0,q.intervalMs-(job.acceptedAt?Math.max(0,Date.now()-job.acceptedAt):0));
             while(true){
-                await servicePollWait(q.intervalMs,ctrl.signal,traceId);
+                if(delay>0)await servicePollWait(delay,ctrl.signal,traceId);
+                delay=q.intervalMs;
                 let result;const pollStart=performance.now();
                 try{if(typeof tracePhase==='function')tracePhase(traceId,'execute');result=await requestServiceData(p,'status',{jobId:job.jobId,traceId},ctrl.signal,{rawResponse:true});}
                 catch(error){
                     if(error.code!=='SERVICE_COOLDOWN'||error.blocked)throw error;
                     report('Job ASR chờ dịch vụ; giữ job đã nhận');
-                    await servicePollWait(Math.max(250,Math.min(30000,(error.retryAt||Date.now())-Date.now())),ctrl.signal,traceId);continue;
+                    await servicePollWait(Math.max(250,Math.min(30000,(error.retryAt||Date.now())-Date.now())),ctrl.signal,traceId);delay=0;continue;
                 }
                 const state=servicePath(result,q.statePath);
                 if(state===undefined||state===null||typeof state==='object')throw problem('Không tìm thấy trạng thái job theo statePath','ASR_RESULT_INVALID');
@@ -1157,19 +1181,21 @@
                 if(q.doneValues.includes(String(state))){
                     const data=servicePath(result,q.resultPath||p.requests.status.responsePath||'');
                     if(data===undefined||data===null)throw problem('Job hoàn thành nhưng thiếu phụ đề theo resultPath','ASR_RESULT_INVALID');
-                    report('Job ASR hoàn thành · sau nhận job '+((Date.now()-job.acceptedAt)/1000).toFixed(2)+'s · lần xử lý '+((performance.now()-started)/1000).toFixed(2)+'s');return data;
+                    report('Job ASR hoàn thành'+(job.acceptedAt?' · sau nhận job '+((Date.now()-job.acceptedAt)/1000).toFixed(2)+'s':'')+' · lần xử lý '+((performance.now()-started)/1000).toFixed(2)+'s');return data;
                 }
                 report('ASR đang xử lý · '+serviceRedact(String(state),p).slice(0,80)+' · chờ và GET '+((performance.now()-pollStart)/1000).toFixed(2)+'s');
             }
         }catch(error){
             if(submitting&&!job.jobId){
                 if(error.requestSent===false||error.code==='SERVICE_COOLDOWN'||error.code==='REQUEST_SETUP'){job.submittedAt=0;job.deadlineAt=0;}
-                else if(timedOut||error.name==='AbortError'||!Number(error.status)&&/timeout|network|hết thời|kết nối/i.test(error.message||''))job.ambiguous=true;
+                else if(timedOut||error.name==='AbortError'||Number(error.status)>=500||Number(error.status)===408||
+                    error.requestSent===true&&(!error.status||error.status<300)||
+                    !Number(error.status)&&/timeout|network|hết thời|kết nối/i.test(error.message||''))job.ambiguous=true;
                 else job.submittedAt=0;
                 await remember();
             }
             if(timedOut){job.expired=!!job.jobId;await remember();if(!job.jobId&&!job.ambiguous)throw Object.assign(Error('Hết thời gian chờ dịch vụ trước khi gửi audio'),{code:'TIMEOUT',retryable:true,requestSent:false});throw problem(job.jobId?'Hết thời gian chờ job ASR; Thử lại sẽ tiếp tục lấy kết quả job đã nhận':'Hết thời gian chờ POST ASR; chưa rõ server đã nhận audio, nhấn Thử lại để cho phép gửi lại',job.jobId?'ASR_JOB_TIMEOUT':'ASR_JOB_UNKNOWN');}
-            if(job.ambiguous&&error.name!=='AbortError')throw problem('Chưa xác định server đã nhận audio · '+serviceRedact(error.message||String(error),p)+' · Nhấn Thử lại để cho phép gửi lại','ASR_JOB_UNKNOWN');
+            if(job.ambiguous&&error.name!=='AbortError')throw problem('Chưa xác định server đã nhận audio · '+serviceRedact(error.message||String(error),p)+' · Nhấn Thử lại để gửi lại, có thể tạo job trùng','ASR_JOB_UNKNOWN');
             throw error;
         }finally{clearTimeout(timer);signal?.removeEventListener('abort',abort);}
     }
@@ -1194,7 +1220,7 @@
     }
     function serviceProblem(kind,p,error){
         const classification=serviceErrorKind(error,p);if(classification==='abort'||classification==='cooldown')return;const configured=!!p;p=p||{};
-        const id=kind+'|'+(p.id||p.modelId||''),old=serviceProblems.get(id);if(error?.code==='SERVICE_COOLDOWN'&&old)return old;
+        const id=kind+'|'+(p.id||p.modelId||''),old=serviceProblems.get(id);if(old&&(error?.code==='SERVICE_COOLDOWN'||old.blocked&&classification==='transient'))return old;
         const auth=[401,403].includes(Number(error?.status))&&error?.credentialError!==false;
         if(configured&&classification==='permanent'&&!auth){const entry=serviceHealthEntry(p);if(!entry.blocked)serviceHealthOpen(entry,Infinity,true);}
         const health=configured?serviceHealthStatus(p):{blocked:true,retryAt:Infinity},clean=value=>typeof traceSafeText==='function'?traceSafeText(value,p):serviceRedact(String(value||''),p).replace(/https?:\/\/\S+/gi,'[URL]').slice(0,500);
@@ -1270,7 +1296,7 @@
         let queue=serviceQueues.get(id);if(!queue){queue={active:0,jobs:[],history:[],timer:null};serviceQueues.set(id,queue);}
         return new Promise((resolve,reject)=>{
             const traceId=typeof traceBegin==='function'?traceBegin({kind:options.kind||p.kind,provider:p,name:options.name||'Tác vụ dịch vụ',scope:'operation',parentId:options.traceId,phase:'queue'}):null;
-            const job={provider:p,started:false,signal,run,resolve,reject,rpm,tpm,concurrency,tokens,abort:null,traceId};
+            const job={provider:p,started:false,signal,run,resolve,reject,rpm,tpm,concurrency,tokens,poll:options.poll===true,abort:null,traceId};
             job.abort=()=>{if(job.started)return;const index=queue.jobs.indexOf(job);if(index>=0)queue.jobs.splice(index,1);signal?.removeEventListener('abort',job.abort);serviceQueueTraceEnd(job,serviceAbortError());reject(serviceAbortError());serviceDrain(queue);};
             signal?.addEventListener('abort',job.abort,{once:true});queue.jobs.push(job);serviceDrain(queue);
         });
@@ -1283,13 +1309,19 @@
         clearTimeout(queue.timer);queue.timer=null;
         const now=Date.now();queue.history=queue.history.filter(x=>now-x.time<60000);
         while(queue.jobs.length){
+            // Give accepted jobs at most two consecutive passes over queued submissions.
+            const first=queue.jobs[0];
+            if(queue.active>=first.concurrency)return;
+            const preferPoll=(queue.pollBurst||0)<2;
+            const preferred=queue.jobs.findIndex(item=>item.poll===preferPoll);
+            if(preferred>0)queue.jobs.unshift(queue.jobs.splice(preferred,1)[0]);
             const job=queue.jobs[0];if(job.signal?.aborted){queue.jobs.shift();job.signal.removeEventListener('abort',job.abort);serviceQueueTraceEnd(job,serviceAbortError());job.reject(serviceAbortError());continue;}
             if(!serviceHealthStatus(job.provider).available){queue.jobs.shift();job.signal?.removeEventListener('abort',job.abort);const error=serviceUnavailableError(job.provider);serviceQueueTraceEnd(job,error);job.reject(error);continue;}
             if(queue.active>=job.concurrency)return;
             if(job.rpm&&queue.history.length>=job.rpm||job.tpm&&queue.history.reduce((n,x)=>n+x.tokens,0)+job.tokens>job.tpm){
                 queue.timer=setTimeout(()=>serviceDrain(queue),Math.max(1,Math.min(60000,60001-(now-(queue.history[0]?.time||now)))));return;
             }
-            queue.jobs.shift();job.started=true;queue.active++;job.signal?.removeEventListener('abort',job.abort);
+            queue.jobs.shift();queue.pollBurst=job.poll?Math.min(2,(queue.pollBurst||0)+1):0;job.started=true;queue.active++;job.signal?.removeEventListener('abort',job.abort);
             const charge={time:Date.now(),tokens:job.tokens,traceId:job.traceId};let token;
             try{token=serviceHealthTake(job.provider);}catch(error){queue.active--;serviceQueueTraceEnd(job,error);job.reject(error);continue;}queue.history.push(charge);
             Promise.resolve().then(()=>{if(job.signal?.aborted)throw serviceAbortError();if(typeof tracePhase==='function')tracePhase(job.traceId,'execute');return job.run(token.key,charge);}).then(value=>{serviceHealthFinish(token);serviceQueueTraceEnd(job);job.resolve(value);},error=>{serviceHealthFinish(token,error);serviceQueueTraceEnd(job,error);job.reject(error);}).finally(()=>{queue.active--;serviceDrain(queue);});
@@ -1477,6 +1509,14 @@
     }
     function readyAheadSnapshot(){
         const position=Number(video?.currentTime)||0,useTranslation=translationNeeded(),p=ttsPrimary();
+        if(!verified&&subtitleSourceMode==='asr'){
+            const asr=asrBufferSnapshot();
+            if(asr.cues===0&&asr.ahead>0){
+                const mode=!enabled?'text':p?.type==='speech'?'speech':ttsIsAudio(p)?'audio':'unknown';
+                const silence=Math.min(asr.ahead,Number.isFinite(video?.duration)?Math.max(0,video.duration-position):Infinity);
+                return {source:silence,translation:silence,audio:mode==='audio'?silence:null,playable:mode==='unknown'?0:silence,mode};
+            }
+        }
         if(!verified||verified.key!==videoKey())return {source:0,translation:0,audio:null,playable:0,mode:'unknown'};
         const asr=subtitleSourceMode==='asr'?asrBufferSnapshot():null,sourceEnd=asr?position+asr.ahead:Math.max(position,...sentences.slice(-1).map(c=>c.end));
         const knownEnd=Number.isFinite(video?.duration)?Math.min(sourceEnd,video.duration):sourceEnd;
@@ -1536,13 +1576,13 @@
     function translationKey(c){
         const hit=keyMemo.get(c);if(hit!==undefined)return hit;
         const selected=provider('primaryProvider'),p=customFor(selected);
-        const key=JSON.stringify([selected,p?.revision,mediaInfo?.key,sourceLanguage(),targetLanguage(),c.contextIndex,c.start,c.end,c.text,usesChat(selected)?[contextData([c]),prompts.single,prompts.batch]:null]);
+        const key=JSON.stringify([selected,p?.revision,p?.model,mediaInfo?.key,typeof selectedTrackId==="string"?selectedTrackId:null,sourceLanguage(),targetLanguage(),c.contextIndex,c.start,c.end,c.text,usesChat(selected)?[contextData([c]),prompts.single,prompts.batch]:null]);
         keyMemo.set(c,key);return key;
     }
     function translatedContext(c){return sentences.slice(Math.max(0,c.contextIndex-3),c.contextIndex).map(x=>({source:x.text,target:translations.get(translationKey(x))})).filter(x=>x.target);}
     function applyContext(){
         contextConfig={auto:$('contextAuto').checked,prev:Number($('contextPrev').value),next:Number($('contextNext').value),style:$('contextStyle').value};
-        invalidateTranslation();stop();reposition();try{localStorage.setItem('bili-ai-context-v042',JSON.stringify(contextConfig));}catch{}$('contextStatus').textContent='Đã lưu context';
+        invalidateTranslation();stop();reposition();retryTranslation();retryAudio();try{localStorage.setItem('bili-ai-context-v042',JSON.stringify(contextConfig));}catch{}$('contextStatus').textContent='Đã lưu context';
     }
     const retryCues=new Map();
     function translationHealth(id){return typeof serviceHealthStatus==='function'?serviceHealthStatus(customFor(id)):{available:true,retryAt:Date.now(),label:'Sẵn sàng'};}
@@ -1596,7 +1636,7 @@
                 const currentHealth=translationHealth(id);
                 if(kind!=='abort'){
                     translationError=serviceRedact(error.message,p);
-                    for(const k of missing){const prior=retryCues.get(k),count=(prior?.count||0)+(kind==='cooldown'?0:1);
+                    for(const k of missing){const prior=retryCues.get(k),count=(prior?.count||0)+(error.code==='SERVICE_COOLDOWN'?0:1);
                         const until=kind==='permanent'||kind==='cooldown'&&error.blocked||count>=3?Infinity:Math.max(Date.now()+1000,(Number(error.retryAt)||0),Number.isFinite(error.retryAfterMs)?Date.now()+error.retryAfterMs:0,!currentHealth.available?currentHealth.retryAt:0,kind==='cooldown'?0:Date.now()+Math.min(30000,2000*2**Math.max(0,count-1)));
                         retryCues.set(k,{count,until,providerId:id});
                     }
@@ -1979,13 +2019,15 @@
         const label=playing?'Pause':'Play';p.title=label;p.setAttribute('aria-label',label);p.textContent=playing?'Ⅱ':'▶';const time=formatVideoTime(video?.currentTime)+' / '+formatVideoTime(video?.duration);if(t.textContent!==time)t.textContent=time;
     }
 
-    let decodeContext=null;
+    let decodeContext=null,firstAudioTrace=null,firstAudioReady=false;
     const audioCache=new Map(), audioJobs=new Map(), audioFailures=new Map();
     let audioEpoch=0,audioBytes=0,audioHits=0,audioErrors=0,audioUnderruns=0,audioLatency=0,audioDuration=0,audioGenerated=0,audioWait=0;
     let edgeCooldownUntil=0,edgeConsecutiveErrors=0,lastAudioError='',lastAudioProvider='';
     const edgeEnabled=()=>ttsIsAudio(ttsPrimary());
-    function audioKey(c,text,p=ttsPrimary()){return JSON.stringify([mediaInfo?.key,voiceLanguage(),c.start,c.end,p?.id,p?.revision,p?.type==='edge'?ttsVoiceId(p):p?.voice,p?.prompts?.tts||'',text]);}
-    function cancelAudioJobs(){audioEpoch++;lastAudioError='';for(const j of audioJobs.values())j.abort();audioJobs.clear();audioWait=0;}
+    function audioKey(c,text,p=ttsPrimary()){return JSON.stringify([mediaInfo?.key,typeof selectedTrackId==='string'?selectedTrackId:null,typeof sourceLanguage==='function'?sourceLanguage():null,c.text,voiceLanguage(),c.start,c.end,p?.id,p?.model,p?.revision,p?.type==='edge'?ttsVoiceId(p):p?.voice,p?.prompts?.tts||'',text]);}
+    function cancelAudioJobs(){
+        if(firstAudioTrace)traceEnd(firstAudioTrace,'abort');
+        firstAudioTrace=null;firstAudioReady=false;audioEpoch++;lastAudioError='';for(const j of audioJobs.values())j.abort();audioJobs.clear();audioWait=0;}
     function cachedAudioForCue(c,text){
         const p=ttsPrimary();if(!text||!ttsIsAudio(p))return null;
         const key=audioKey(c,text,p),audio=audioCache.get(key);return audio?{key,audio}:null;
@@ -2003,7 +2045,7 @@
     function recordAudioFailure(c,text,p,error){
         const kind=typeof serviceErrorKind==='function'?serviceErrorKind(error,p):error?.name==='AbortError'?'abort':error?.code==='SERVICE_COOLDOWN'?'cooldown':error?.retryable===false?'permanent':'transient';
         if(kind==='abort')return;
-        const k=audioKey(c,text,p),prior=audioFailures.get(k),count=(prior?.count||0)+(kind==='cooldown'?0:1);
+        const k=audioKey(c,text,p),prior=audioFailures.get(k),count=(prior?.count||0)+(error.code==='SERVICE_COOLDOWN'?0:1);
         const health=p&&typeof serviceHealthStatus==='function'?serviceHealthStatus(p):null;
         const until=kind==='permanent'||kind==='cooldown'&&error.blocked||count>=3?Infinity:Math.max(Date.now()+1000,Number(error.retryAt)||0,Number.isFinite(error.retryAfterMs)?Date.now()+error.retryAfterMs:0,health&&!health.available?health.retryAt:0,kind==='cooldown'?0:Date.now()+2000*2**Math.max(0,count-1));
         audioFailures.set(k,{count,until,providerId:p?.id,revision:p?.revision||''});while(audioFailures.size>1000)audioFailures.delete(audioFailures.keys().next().value);
@@ -2025,6 +2067,7 @@
         const health=typeof serviceHealthStatus==='function'?serviceHealthStatus(p):null;
         if((health&&!health.available||p.type==='edge'&&Date.now()<edgeCooldownUntil)||audioCache.has(k)||audioJobs.has(k)||audioJobs.size>=bufferConfig.audioParallel||(audioFailures.get(k)?.until||0)>Date.now())return;
         const modelLimit=Math.max(1,Number(p.limits?.concurrency)||bufferConfig.audioParallel);if([...audioJobs.values()].filter(job=>job.providerId===p.id).length>=modelLimit)return;
+        if(!firstAudioReady&&!firstAudioTrace&&typeof traceBegin==='function')firstAudioTrace=traceBegin({kind:'tts',scope:'job',metric:'firstAudio',provider:p,name:'Tới audio TTS đầu tiên',phase:'execute'});
         const epoch=audioEpoch,ctrl=new AbortController(),start=performance.now();ctrl.providerId=p.id;audioJobs.set(k,ctrl);
         let timer,timedOut=false,onAbort;const deadlineMs=selectedProvider?Math.max(1000,Math.min(300000,Number(selectedProvider.limits?.timeoutMs)||60000))+65000:20000;const deadline=new Promise((_,reject)=>{
             onAbort=()=>{const error=Error('Audio request cancelled');error.name='AbortError';reject(error);};
@@ -2038,12 +2081,15 @@
             if(epoch!==audioEpoch||ctrl.signal.aborted)return;
             if(blob.size>cacheLimit())throw Object.assign(Error('Audio vượt giới hạn RAM đã chọn'),{code:'CONFIG_ERROR',retryable:false});
             while((audioBytes+blob.size>cacheLimit()||audioCache.size>=1000)&&audioCache.size){const old=audioCache.keys().next().value;audioBytes-=audioCache.get(old).blob.size;audioCache.delete(old);}
-            audioCache.set(k,{blob,duration,end:c.end,media:videoKey(),played:false,provider:p.name,modelName:p.displayName||p.modelName||p.name,voiceLabel:typeof ttsVoiceLabel==='function'?ttsVoiceLabel(p):p.voice||''});audioBytes+=blob.size;audioGenerated++;audioLatency+=performance.now()-start;audioDuration+=duration;audioFailures.delete(k);c.audioFailed=false;if(!selectedProvider)edgeConsecutiveErrors=0;nextAudio=0;
+            audioCache.set(k,{blob,duration,end:c.end,media:videoKey(),played:false,provider:p.name,modelName:p.displayName||p.modelName||p.name,voiceLabel:typeof ttsVoiceLabel==='function'?ttsVoiceLabel(p):p.voice||''});if(firstAudioTrace){traceEnd(firstAudioTrace,'success');firstAudioTrace=null;firstAudioReady=true;}
+            audioBytes+=blob.size;audioGenerated++;audioLatency+=performance.now()-start;audioDuration+=duration;audioFailures.delete(k);c.audioFailed=false;if(!selectedProvider)edgeConsecutiveErrors=0;nextAudio=0;
             if(![...audioFailures.values()].some(f=>f.providerId===p.id&&f.revision===(p.revision||'')&&f.count>0)){lastAudioError='';if(typeof serviceProblemClear==='function')serviceProblemClear('tts',p);}
             if(typeof traceEvent==='function')traceEvent({kind:'tts',level:'info',message:'Audio sẵn sàng · '+duration.toFixed(2)+'s',provider:p});
         }catch(e){if(epoch===audioEpoch&&(!ctrl.signal.aborted||timedOut)&&(e?.name!=='AbortError'||timedOut)){
             recordAudioFailure(c,text,p,e);
-        }}finally{clearTimeout(timer);ctrl.signal.removeEventListener('abort',onAbort);if(audioJobs.get(k)===ctrl){audioJobs.delete(k);nextAudio=0;wake();}}})();
+        }}finally{clearTimeout(timer);ctrl.signal.removeEventListener('abort',onAbort);if(audioJobs.get(k)===ctrl){audioJobs.delete(k);
+            if(!audioJobs.size&&firstAudioTrace){traceEnd(firstAudioTrace,'error');firstAudioTrace=null;}
+            nextAudio=0;wake();}}})();
     }
     function audioPrefetch(t){if(!edgeEnabled()){if(typeof uiPageVisible!=='function'||uiPageVisible('buffer'))$('audioStats').textContent='Audio buffer đang tắt';return;}
         const relevant=cursor<sentences.length&&syncCueWindow(sentences[cursor]).deadline>t?cursor:cueStart(t-syncOffsetSeconds()),start=Math.min(cueStart(t-syncOffsetSeconds()),relevant),limit=sharedEnd(start);
@@ -2088,8 +2134,7 @@
         u.onerror=e=>{
             if(systemVoicePreview!==u)return;
             const error=Object.assign(Error(String(e.error||'Không đọc được giọng đã chọn')),{code:'SPEECH_ERROR',retryable:false});
-            if(typeof serviceProblem==='function'&&provider)serviceProblem('tts',provider,error);
-            else if(typeof traceEvent==='function')traceEvent({kind:'tts',level:'error',message:'Nghe thử · '+error.message,provider});
+            if(typeof traceEvent==='function')traceEvent({kind:'tts',level:'error',message:'Nghe thử · '+error.message,provider});
             finish('System TTS lỗi: '+describe+': '+error.message+' · Chọn giọng khác hoặc thử lại');
         };
         try{synth.resume();synth.speak(u);}catch(e){finish(e.message||String(e));}
@@ -2217,10 +2262,10 @@
         const src=asrDirectUrl(info.video?.currentSrc||info.video?.src||'');if(!src)throw Error('ASR chưa hỗ trợ blob, HLS/DASH tổng quát hoặc DRM');
         return JSON.stringify(['direct',src,info.duration]);
     }
-    function asrGmGet(url,signal,progress,{json=false,referer=false,strict=false,range=null,returnMeta=false}={}){
+    function asrGmGet(url,signal,progress,{json=false,referer=false,strict=false,range=null,returnMeta=false,parentId}={}){
         return new Promise((resolve,reject)=>{
             asrCheck(signal);let handle,settled=false;
-            const traceId=typeof traceBegin==='function'?traceBegin({kind:'media',name:json?'Lấy metadata audio':range?'Tải audio · Range':'Tải audio',method:'GET',phase:'request'}):null;
+            const traceId=typeof traceBegin==='function'?traceBegin({kind:'media',scope:'request',parentId,name:json?'Lấy metadata audio':range?'Tải audio · Range':'Tải audio',method:'GET',phase:'request'}):null;
             const finish=(err,value)=>{if(settled)return;settled=true;signal.removeEventListener('abort',abort);if(typeof traceEnd==='function')traceEnd(traceId,err?err.name==='AbortError'?'abort':'error':'success',{error:err?.message,status:err?.status||value?.status,bytes:value?.blob?.size||value?.size});err?reject(err):resolve(value);};
             const abort=()=>{finish(Object.assign(Error('ASR đã hủy'),{name:'AbortError'}));handle?.abort?.();};
             signal.addEventListener('abort',abort,{once:true});
@@ -2230,10 +2275,10 @@
                 onerror:()=>finish(Error('Không tải được nguồn audio')),ontimeout:()=>finish(Error('Tải audio quá thời gian')),onabort:abort});}catch(e){finish(e);}
         });
     }
-    async function asrResolveAudio(info,signal){
+    async function asrResolveAudio(info,signal,parentId){
         if(!info.bvid||!info.cid){const url=asrDirectUrl(info.video?.currentSrc||info.video?.src||'');if(!url)throw Error('Không có URL media trực tiếp');return {url,bilibili:false};}
         const query=new URLSearchParams({bvid:info.bvid,cid:String(info.cid),fnval:'16',qn:'64'});
-        const j=await asrGmGet('https://api.bilibili.com/x/player/playurl?'+query,signal,()=>{},{json:true});
+        const j=await asrGmGet('https://api.bilibili.com/x/player/playurl?'+query,signal,()=>{},{json:true,parentId});
         if(j.code!==0||!Array.isArray(j.data?.dash?.audio))throw Error('Bilibili không trả về DASH audio công khai');
         const items=j.data.dash.audio.filter(a=>a.baseUrl||a.base_url).sort((a,b)=>(Number(a.bandwidth)||0)-(Number(b.bandwidth)||0));
         for(const a of items){const urls=[];for(const raw of [a.baseUrl||a.base_url,...(a.backupUrl||a.backup_url||[])]){
@@ -2242,11 +2287,11 @@
         throw Error('Không tìm thấy CDN audio Bilibili được hỗ trợ');
     }
     // Read normal DASH byte ranges; validate contiguous coverage before decoding.
-    async function asrDownloadRanges(url,signal,progress,report=()=>{},get=asrGmGet){
+    async function asrDownloadRanges(url,signal,progress,report=()=>{},get=asrGmGet,parentId){
         const parts=[],step=4*1024*1024;let offset=0,total=0,mime='';
         while(!total||offset<total){
             asrCheck(signal);const end=Math.min(offset+step-1,(total||ASR_MAX_BYTES)-1);
-            const r=await get(url,signal,(n)=>progress(offset+n,total),{referer:true,range:[offset,end],returnMeta:true});asrCheck(signal);
+            const r=await get(url,signal,(n)=>progress(offset+n,total),{referer:true,range:[offset,end],returnMeta:true,parentId});asrCheck(signal);
             if(r.status===200){if(offset)throw Error('CDN trả HTTP 200 giữa luồng Range');if(r.blob.size>ASR_MAX_BYTES)throw Error('Audio vượt giới hạn 64 MiB');if(!r.blob.size)throw Error('Audio rỗng');report('CDN HTTP 200 · file đầy đủ');return r.blob;}
             const m=r.headers.match(/^content-range:\s*bytes\s+(\d+)-(\d+)\/(\d+)\s*$/im);
             if(!m)throw Error('CDN HTTP 206 thiếu Content-Range hợp lệ');
@@ -2258,15 +2303,15 @@
         }
         return new Blob(parts,{type:mime});
     }
-    async function asrDownloadAudio(source,signal,progress,report=()=>{}){
+    async function asrDownloadAudio(source,signal,progress,report=()=>{},parentId){
         if(source.bilibili){
             const urls=source.urls||[source.url];let lastError;
             for(let i=0;i<urls.length;i++){asrCheck(signal);report('Tải DASH audio · CDN '+(i+1)+'/'+urls.length+' · Range 4 MiB');
-                try{return await asrDownloadRanges(urls[i],signal,progress,report);}
+                try{return await asrDownloadRanges(urls[i],signal,progress,report,asrGmGet,parentId);}
                 catch(e){asrCheck(signal);lastError=e;report('CDN '+(i+1)+' lỗi: '+String(e.message||e));}}
             throw lastError||Error('Không tải được DASH audio');
         }
-        const traceId=typeof traceBegin==='function'?traceBegin({kind:'media',name:'Tải audio trực tiếp',method:'GET',phase:'request'}):null;
+        const traceId=typeof traceBegin==='function'?traceBegin({kind:'media',scope:'request',parentId,name:'Tải audio trực tiếp',method:'GET',phase:'request'}):null;
         try{
         const response=await fetch(source.url,{signal,credentials:'same-origin'});
         if(!response.ok)throw Error('Media HTTP '+response.status);
@@ -2303,11 +2348,19 @@
 
     // Two bounded slots per origin: original audio and resumable transcription.
     // IndexedDB failure must never prevent a manually requested transcription.
+    let asrVolatileProgress=null;
     async function asrCacheAccess(key,value){
+        // Keep the current handle usable within this tab if storage is unavailable.
+        const progress=key==='progress';
+        if(progress&&value!==undefined)asrVolatileProgress=value;
+        if(progress&&value===undefined&&asrVolatileProgress)return asrVolatileProgress;
         if(typeof indexedDB==='undefined')return null;
         let db;try{
             db=await new Promise((resolve,reject)=>{const req=indexedDB.open('wv-asr-v1',1);req.onupgradeneeded=()=>req.result.createObjectStore('slots');req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);req.onblocked=()=>reject(Error('ASR cache blocked'));});
-            return await new Promise((resolve,reject)=>{const write=value!==undefined,tx=db.transaction('slots',write?'readwrite':'readonly'),store=tx.objectStore('slots'),req=write?store.put(value,key):store.get(key);tx.oncomplete=()=>resolve(write?true:req.result||null);tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error);});
+            return await new Promise((resolve,reject)=>{const write=value!==undefined,tx=db.transaction('slots',write?'readwrite':'readonly'),store=tx.objectStore('slots'),req=write?store.put(value,key):store.get(key);tx.oncomplete=()=>{
+                if(progress&&write&&asrVolatileProgress===value)asrVolatileProgress=null;
+                resolve(write?true:req.result||null);
+            };tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error);});
         }catch{return null;}finally{db?.close();}
     }
 
@@ -2330,7 +2383,7 @@
         asrCheck(signal);return context;
     }
     async function asrRequestSegment(p,blob,from,to,signal,report,state={}){
-        const context=await asrAudioContext(p,blob,signal);
+        const context=state.jobId?{}:await asrAudioContext(p,blob,signal);
         context.traceId=state.traceId;
         const result=await requestAsrResult(p,context,signal,report,state);asrCheck(signal);const spec=p.polling?p.requests?.status:p.requests?.asr;
         try{return asrTimestampCues(result,from,to,spec?.timeUnit,spec?.cueFields);}
@@ -2372,12 +2425,19 @@
             }finally{state.dispose?.();sr.dispose?.();}
         }finally{await session.release();}
     }
-    function asrPlanChunks(samples,seconds,scores=null,startupSeconds=0){
+    function asrPlanChunks(samples,seconds,scores=null,startupSeconds=0,position=0){
         const size=Math.max(1,Math.round(seconds*16000)),chunks=[];
+        // Only a fresh plan is partitioned. Keep one second of lead-in at a mid-video start.
+        const play=Math.min(samples-1,Math.max(0,Math.floor(position*16000)));
+        const anchor=startupSeconds>0&&play>=32000?play-16000:0;
         let from=0;while(from<samples){
-            const length=from===0&&startupSeconds>0?Math.min(size,Math.round(startupSeconds*16000)):size;
+            let length=from===anchor&&startupSeconds>0?Math.min(size,Math.round(startupSeconds*16000)):size;
+            if(from<anchor){
+                const left=anchor-from;
+                length=left<=size?left:left-size<32000?Math.ceil(left/2):size;
+            }
             let to=Math.min(samples,from+length);
-            if(scores&&to<samples){
+            if(scores&&to<samples&&to!==anchor){
                 // Prefer a >= 320 ms quiet run in the final 20% of each chunk.
                 const min=Math.ceil((from+length*0.8)/512),max=Math.floor(to/512);
                 let best=0,run=0;
@@ -2387,10 +2447,10 @@
             chunks.push({from,to});from=to;
         }return chunks;
     }
-    async function asrVadPlan(pcm,chunk,mode,signal,report,startupSeconds=0){
-        if(mode==='off')return asrPlanChunks(pcm.length,chunk,null,startupSeconds);
-        if(mode==='rms'){asrCheck(signal);return asrPlanChunks(pcm.length,chunk,asrRmsScores(pcm),startupSeconds);}
-        try{return asrPlanChunks(pcm.length,chunk,await asrSileroScores(pcm,signal,report),startupSeconds);}
+    async function asrVadPlan(pcm,chunk,mode,signal,report,startupSeconds=0,position=0){
+        if(mode==='off')return asrPlanChunks(pcm.length,chunk,null,startupSeconds,position);
+        if(mode==='rms'){asrCheck(signal);return asrPlanChunks(pcm.length,chunk,asrRmsScores(pcm),startupSeconds,position);}
+        try{return asrPlanChunks(pcm.length,chunk,await asrSileroScores(pcm,signal,report),startupSeconds,position);}
         catch(e){asrCheck(signal);throw Error('Silero VAD không chạy được: '+String(e.message||e)+' · Chọn RMS hoặc Tắt trong Buffer');}
     }
     function asrWindowIndices(plan,position,ahead){
@@ -2424,18 +2484,18 @@
     function asrFailureState(previous,error,kind,now=Date.now()){
         const count=previous?.count||0;
         if(kind==='abort')return previous||null;
-        if(kind==='cooldown')return {count,until:error.retryAt??now+1000,blocked:!!error.blocked,error};
+        if(kind==='cooldown'||error?.code==='SERVICE_COOLDOWN')return {count,until:error.retryAt??now+1000,blocked:!!error.blocked,error};
         const next=count+1,blocked=kind==='permanent'||error.retryable===false||next>=3;
         return {count:next,until:blocked?Infinity:now+Math.min(60000,5000*next),blocked,error};
     }
     async function asrProcessPart(pcm,plan,index,p,signal,report,state={}){
         asrCheck(signal);if(!p)throw Error('Chưa chọn model ASR');
         const {from,to}=plan[index],name='Đoạn '+(index+1)+' · '+(from/16000).toFixed(1)+'–'+(to/16000).toFixed(1)+'s';
-        const traceId=typeof traceBegin==='function'?traceBegin({kind:'asr',scope:'job',name,provider:p,phase:'local',audioSeconds:state.jobId?undefined:(to-from)/16000}):null;
+        const traceId=typeof traceBegin==='function'?traceBegin({kind:'asr',scope:'job',metric:state.jobId?'resume':'segment',name,provider:p,phase:'local',audioSeconds:state.jobId?undefined:(to-from)/16000}):null;
         state.traceId=traceId;
         try{
             report('ASR '+(index+1)+'/'+plan.length+' · '+(from/16000).toFixed(1)+'–'+(to/16000).toFixed(1)+'s · '+p.displayName+' · model '+p.model);
-            const blob=asrWav(pcm.subarray(from,to)),cues=await asrRequestSegment(p,blob,from,to,signal,text=>report('#'+(index+1)+' '+text),state);
+            const blob=state.jobId?null:asrWav(pcm.subarray(from,to)),cues=await asrRequestSegment(p,blob,from,to,signal,text=>report('#'+(index+1)+' '+text),state);
             if(typeof traceEnd==='function')traceEnd(traceId,'success');return cues;
         }catch(error){
             if(typeof traceEnd==='function')traceEnd(traceId,error.name==='AbortError'?'abort':error.code==='SERVICE_COOLDOWN'?'deferred':'error',{error:serviceRedact(error.message||String(error),p),status:error.status});
@@ -2487,7 +2547,7 @@
         const check=()=>{asrCheck(signal);if(!valid())throw Object.assign(Error('Video hoặc nguồn đã đổi'),{name:'AbortError'});};
         const report=text=>{if(valid())asrReport(text);};
         const button=$('wvAsrStart'),cancel=$('wvAsrCancel');if(button)button.disabled=true;if(cancel)cancel.disabled=false;
-        let write=Promise.resolve();asrReport('Bắt đầu phiên ASR');
+        let firstCue,prepare,sourceTrace;let write=Promise.resolve();asrReport('Bắt đầu phiên ASR');
         try{
             const primary=serviceProviderFor($('wvAsrPrimary')?.value);job.provider=primary;
             if(primary?.kind!=='asr'||!primary.requests?.asr)throw Object.assign(Error('Chọn model ASR'),{retryable:false});
@@ -2499,28 +2559,50 @@
             if(!Number.isFinite(info.duration)||info.duration<=0||info.duration>ASR_MAX_SECONDS)throw Object.assign(Error('ASR thử nghiệm: tối đa 10 phút'),{retryable:false});
             // Retain the existing single-model signature: old exact plans stay resumable.
             // A legacy checkpoint with multiple models has unknown provenance and is not reused.
-            const sourceKey=asrSourceKey(info),signature=JSON.stringify([sourceKey,'api-v1',[[primary.id,primary.revision]],chunk,info.duration,...(vad==='off'?[]:[vad,asrVadVersion])]);
-            let checkpoint=await asrCacheAccess('progress');check();if(checkpoint?.signature!==signature)checkpoint=null;
+            const sourceKey=asrSourceKey(info);let signature=JSON.stringify([sourceKey,'api-v1',[[primary.id,primary.revision]],chunk,info.duration,...(vad==='off'?[]:[vad,asrVadVersion])]);
+            let checkpoint=await asrCacheAccess('progress');check();
+            if(checkpoint?.signature!==signature){
+                // A changed chunk preference must not orphan accepted or uncertain submissions.
+                let prior;
+                try{prior=JSON.parse(checkpoint?.signature||'null');}catch{}
+                const next=JSON.parse(signature);
+                if(Array.isArray(prior)&&prior[0]===sourceKey&&prior[1]===next[1]&&JSON.stringify(prior[2])===JSON.stringify(next[2])&&prior[4]===info.duration&&checkpoint.jobs?.some(x=>x.jobId||x.submittedAt||x.ambiguous)){
+                    signature=checkpoint.signature;
+                    report('Giữ kế hoạch cũ để tiếp tục job đã gửi');
+                }else checkpoint=null;
+            }
             const validPlan=(plan,samples)=>Array.isArray(plan)&&plan.length&&plan[0].from===0&&plan.at(-1).to===samples&&plan.every((x,i)=>Number.isInteger(x.from)&&Number.isInteger(x.to)&&x.to>x.from&&x.from===(i?plan[i-1].to:0));
             if(!checkpoint?.complete&&!confirm('Gửi audio trong cửa sổ ASR tới '+primary.displayName+'? Có thể phát sinh phí API.')){report('Đã hủy xác nhận upload');return;}
+            if(typeof traceBegin==='function'){
+                firstCue=traceBegin({kind:'asr',provider:primary,scope:'job',metric:checkpoint?.parts?.some(x=>x.cues?.length)||checkpoint?.cues?.length?'cachedCue':'firstCue',name:'Tới phụ đề đầu tiên',phase:'local'});
+                prepare=traceBegin({kind:'local',name:'Chuẩn bị audio ASR',phase:'local'});
+            }
             let plan=checkpoint?.plan,pcm=null;
             if(!checkpoint?.complete||!validPlan(plan,checkpoint.samples)){
                 const cached=await asrCacheAccess('audio');check();let blob=cached?.key===sourceKey?cached.blob:null;
                 if(blob)report('Dùng audio cache '+(blob.size/1048576).toFixed(1)+' MiB');
-                if(!blob){report('Đang tìm audio nguồn…');const source=await asrResolveAudio(info,signal);check();blob=await asrDownloadAudio(source,signal,n=>report('Tải audio '+(n/1048576).toFixed(1)+' MiB'),report);check();await asrCacheAccess('audio',{key:sourceKey,blob});}
-                const decodeTrace=typeof traceBegin==='function'?traceBegin({kind:'local',name:'Giải mã PCM 16 kHz',phase:'local'}):null;
+                if(!blob){
+                    if(typeof traceBegin==='function')sourceTrace=traceBegin({parentId:prepare,kind:'media',name:'Tìm và tải audio nguồn',phase:'request'});
+                    report('Đang tìm audio nguồn…');const source=await asrResolveAudio(info,signal,sourceTrace);check();blob=await asrDownloadAudio(source,signal,n=>report('Tải audio '+(n/1048576).toFixed(1)+' MiB'),report,sourceTrace);check();
+                    if(sourceTrace){traceEnd(sourceTrace,'success',{bytes:blob.size});sourceTrace=null;}
+                    await asrCacheAccess('audio',{key:sourceKey,blob});check();
+                }
+                const decodeTrace=typeof traceBegin==='function'?traceBegin({parentId:prepare,kind:'local',name:'Giải mã PCM 16 kHz',phase:'local'}):null;
                 report('Đang giải mã PCM 16 kHz…');
                 try{pcm=await asrDecodeAudio(blob,signal);check();if(typeof traceEnd==='function')traceEnd(decodeTrace,'success');}
                 catch(error){if(typeof traceEnd==='function')traceEnd(decodeTrace,error.name==='AbortError'?'abort':'error',{error:error.message});throw error;}
                 report('PCM sẵn sàng: '+(pcm.length/16000).toFixed(1)+' giây');
+                if(checkpoint?.jobs?.length&&(!validPlan(plan,pcm.length)||checkpoint.samples!==pcm.length))
+                    throw Object.assign(Error('Audio hoặc ranh giới đoạn đã thay đổi. Dừng để tránh gửi trùng job ASR.'),{retryable:false});
                 if(checkpoint?.samples!==pcm.length)checkpoint=null;
                 plan=checkpoint?.plan;
                 if(!validPlan(plan,pcm.length)){
-                    checkpoint=null;const vadTrace=typeof traceBegin==='function'?traceBegin({kind:'local',name:vad==='off'?'Chia đoạn ASR':'VAD '+vad,phase:'local'}):null;
-                    try{plan=await asrVadPlan(pcm,chunk,vad,signal,report,Math.min(6,chunk));check();if(typeof traceEnd==='function')traceEnd(vadTrace,'success');}
+                    checkpoint=null;const vadTrace=typeof traceBegin==='function'?traceBegin({parentId:prepare,kind:'local',name:vad==='off'?'Chia đoạn ASR':'VAD '+vad,phase:'local'}):null;
+                    try{plan=await asrVadPlan(pcm,chunk,vad,signal,report,Math.min(6,chunk),video?.currentTime||0);check();if(typeof traceEnd==='function')traceEnd(vadTrace,'success');}
                     catch(error){if(typeof traceEnd==='function')traceEnd(vadTrace,error.name==='AbortError'?'abort':'error',{error:error.message});throw error;}
                 }
             }
+            if(prepare){traceEnd(prepare,'success');prepare=null;tracePhase(firstCue,'execute');}
             const parts=asrRestoreParts(plan,checkpoint),pending=new Map(),failed=new Map(),remote=asrRestoreJobs(plan,checkpoint,parts);
             for(const item of checkpoint?.failures||[]){if(Number.isInteger(item.index)&&plan[item.index]&&!parts.has(item.index))failed.set(item.index,{count:Math.max(0,Number(item.count)||0),until:item.blocked?Infinity:Number(item.until)||0,blocked:!!item.blocked,error:Object.assign(Error(String(item.message||'ASR lỗi')), {code:item.code,retryable:!item.blocked})});}
             Object.assign(job,{plan,parts,pending,failed,remote});
@@ -2529,14 +2611,20 @@
             const publish=()=>{
                 check();const items=asrPartCues(parts);
                 asrGeneratedTrack={uid:'api-asr:'+primary.id,revision:signature+':live:'+Array.from(parts.keys()).sort((a,b)=>a-b).join(',')+':'+(++revision),asrSignature:signature,identity:key,generatedAsr:true,lan:'und',lan_doc:primary.displayName,source:'ASR API',cues:items,plan,done:[...parts.keys()],complete:parts.size===plan.length};
-                if(items.length)scheduleSubtitleDiscovery(0);
+                if(items.length){
+                    if(firstCue){traceEnd(firstCue,'success');firstCue=null;}
+                    scheduleSubtitleDiscovery(0);
+                }
                 const coverage=asrCoverage(plan,parts,video?.currentTime||0);report('Buffer ASR: trước '+Math.floor(coverage.ahead)+'s · tổng '+Math.floor(coverage.covered)+'s · '+items.length+' cue');
             };
             const save=()=>{
                 const jobs=[...remote].filter(([index])=>!parts.has(index)).map(([index,state])=>({index,jobId:state.jobId||'',acceptedAt:state.acceptedAt||0,submittedAt:state.submittedAt||0,deadlineAt:state.deadlineAt||0,ambiguous:!!state.ambiguous,terminal:!!state.terminal,terminalMessage:state.terminalMessage||'',expired:!!state.expired}));
                 const failures=[...failed].map(([index,state])=>({index,count:state.count,until:Number.isFinite(state.until)?state.until:0,blocked:state.blocked,code:state.error?.code,message:serviceRedact(state.error?.message||'',primary)}));
                 const snapshot={signature,samples:plan.at(-1).to,plan,parts:[...parts].map(([index,cues])=>({index,cues})),jobs,failures,complete:parts.size===plan.length};
-                write=write.then(()=>asrCacheAccess('progress',snapshot));return write;
+                write=write.then(async()=>{
+                    const saved=await asrCacheAccess('progress',snapshot);
+                    if(!saved&&!job.storageWarning){job.storageWarning=true;report('Không lưu được checkpoint trên đĩa. Giữ tab mở để tiếp tục ASR.');}
+                });return write;
             };
             job.retry=()=>{
                 for(const [index,state] of remote){if(pending.has(index))continue;if(state.ambiguous||state.terminal)remote.delete(index);else{state.expired=false;state.deadlineAt=0;}}
@@ -2544,6 +2632,10 @@
                 idle='';report('Thử lại ASR · giữ đoạn hoàn thành và job đã nhận');void save();asrDispatch(job);
             };
             if(options?.retry===true)job.retry();
+            else for(const [index,failure] of failed)if(failure.blocked&&typeof serviceProblem==='function'){
+                const route=remote.get(index)?.jobId?{...primary,id:(primary.modelId||primary.id)+'::status',modelId:primary.modelId||primary.id}:primary;
+                serviceProblem('asr',route,failure.error);
+            }
             publish();report('ASR Live · '+asrAheadSeconds()+'s trước playhead · tối đa '+Math.min(asrParallel(),primary.limits?.concurrency||2)+' job · ưu tiên đoạn đầu ngắn');
             if(parts.size===plan.length){report('ASR cache hoàn thành');if(typeof serviceProblemClear==='function')serviceProblemClear('asr',primary);return;}
             await new Promise((resolve,reject)=>{
@@ -2556,6 +2648,7 @@
                     if(parts.size===plan.length&&!pending.size){finish();return;}
                     const wanted=asrWindowIndices(plan,video?.currentTime||0,asrAheadSeconds()),limit=Math.min(asrParallel(),adaptiveLimit,Math.max(1,primary.limits?.concurrency||2)),needsAction=[...failed.values()].some(f=>f.blocked);
                     let waiting='';
+                    const firstGap=wanted.find(i=>!parts.has(i)),headWaiting=(failed.get(firstGap)?.until||0)>Date.now();
                     // Accepted jobs keep their handles across seek/retry; only missing parts POST.
                     for(const index of wanted){
                         if(pending.size>=limit)break;
@@ -2563,9 +2656,10 @@
                         const failure=failed.get(index);if(failure?.blocked){waiting='ASR cần xử lý lỗi · nhấn Thử lại hoặc Đổi model';continue;}
                         if((failure?.until||0)>Date.now()){waiting='ASR chờ thử lại';continue;}
                         const state=remote.get(index)||{};
+                        if(headWaiting&&!state.jobId&&!needsAction)continue;
                         if(needsAction&&!state.jobId){waiting='ASR cần xử lý lỗi · nhấn Thử lại hoặc Đổi model';continue;}
                         const route=state.jobId?{...primary,id:(primary.modelId||primary.id)+'::status',modelId:primary.modelId||primary.id}:primary,health=serviceHealthStatus(route);
-                        if(!health.available){waiting='ASR chờ dịch vụ · '+health.label;if(typeof serviceProblem==='function')serviceProblem('asr',primary,serviceUnavailableError(route));continue;}
+                        if(!health.available){waiting='ASR chờ dịch vụ · '+health.label;if(typeof serviceProblem==='function')serviceProblem('asr',route,serviceUnavailableError(route));continue;}
                         idle='';state.onChange=save;remote.set(index,state);
                         const task=asrProcessPart(pcm,plan,index,primary,signal,report,state).then(async cues=>{
                             check();parts.set(index,cues);failed.delete(index);remote.delete(index);
@@ -2591,11 +2685,16 @@
             });
             await write;check();report('ASR hoàn thành toàn bộ video');
         }catch(error){
-            if(asrJob===job&&videoKey()===key){
+            if(asrJob===job&&videoKey()===key&&subtitleSourceMode==='asr'&&$('wvAsrPrimary')?.value===job.provider?.id){
                 if(signal.aborted||error.name==='AbortError')asrReport('Đã dừng ASR; giữ checkpoint');
                 else{asrReport('Lỗi ASR: '+serviceRedact(String(error.message||error),job.provider||{}));if(typeof serviceProblem==='function')serviceProblem('asr',job.provider,error);}
             }
-        }finally{await write;if(asrJob===job){asrJob=null;if(button)button.disabled=false;if(cancel)cancel.disabled=true;}}
+        }finally{
+            // An aborted submit may still be persisting the server's ID or an unknown outcome.
+            if(job.pending?.size)await Promise.allSettled([...job.pending.values()]);
+            await write;
+            for(const id of [sourceTrace,prepare,firstCue])if(id)traceEnd(id,signal.aborted?'abort':job.plan&&job.parts.size===job.plan.length?'deferred':'error');
+            if(asrJob===job){asrJob=null;if(button)button.disabled=false;if(cancel)cancel.disabled=true;}}
     }
 
     function trackLanguage(t){return t?.overrideLang||t?.detectedLang||normalizeLanguage(t?.lan);}
@@ -3185,10 +3284,11 @@
     }
 
     // One view of shared telemetry. Rendering only runs from the visible menu refresh.
-    const logKindNames={asr:'ASR',translation:'Dịch',tts:'TTS',subtitle:'Subtitle API',media:'Media',local:'Local',playback:'Phát video',system:'Hệ thống'};
+    const logKindNames={asr:'ASR',translation:'Dịch',tts:'TTS',subtitle:'Subtitle API',media:'Media',local:'Local',playback:'Phát video',system:'Hệ thống',models:'Model',voices:'Giọng',status:'Trạng thái'};
+    const logMetricNames={segment:'ASR trọn đoạn',resume:'Tiếp tục polling',firstCue:'Phụ đề đầu tiên',cachedCue:'Phụ đề từ cache',firstAudio:'Audio TTS đầu tiên'};
     const logPhaseNames={queue:'Hàng đợi',execute:'Thực thi',request:'Request',http:'Request',poll:'Chờ polling',polling:'Chờ polling',local:'Xử lý local',decode:'Giải mã',vad:'VAD',websocket:'WebSocket',working:'Đang xử lý'};
     function logDuration(ms){return Number.isFinite(ms)?ms<1000?Math.round(ms)+' ms':(ms/1000).toFixed(ms<10000?2:1)+' s':'—';}
-    function logMatches(item,kind,state,query){return (!kind||item.kind===kind)&&(!state||(state==='active'?item.state==='running':state==='error'?item.state==='error'||item.level==='error':true))&&(!query||[item.name,item.service,item.model,item.message,item.method,item.path].filter(Boolean).join(' ').toLocaleLowerCase().includes(query));}
+    function logMatches(item,kind,state,query){return (!kind||item.kind===kind)&&(!state||(state==='active'?item.state==='running':state==='error'?item.state==='error'||item.level==='error':true))&&(!query||[item.name,item.service,item.model,item.message,item.method,item.path,logMetricNames[item.metric]].filter(Boolean).join(' ').toLocaleLowerCase().includes(query));}
     function selectedServiceForLog(kind){
         if(kind==='translation')return serviceProviderFor($('primaryProvider')?.value);
         if(kind==='tts')return ttsPrimary();
@@ -3208,7 +3308,7 @@
         const write=(node,text)=>{if(node.textContent!==text)node.textContent=text;};
         function refresh(){
             const problems=serviceProblemSnapshot(),visible=[];
-            for(const k of kinds){const p=selectedServiceForLog(k);const problem=problems.find(x=>x.kind===k&&(p?x.modelId===(p.modelId||p.id)||x.providerId===p.id:!x.providerId));if(!problem)continue;visible.push(k);
+            for(const k of kinds){const p=selectedServiceForLog(k);const problem=problems.find(x=>x.kind===k&&(p?x.providerId===p.id||k==='asr'&&x.providerId===(p.modelId||p.id)+'::status':!x.providerId));if(!problem)continue;visible.push(k);
                 let card=cards.get(k);if(!card){
                     const wrap=document.createElement('div'),title=document.createElement('strong'),message=document.createElement('div'),state=document.createElement('small'),actions=document.createElement('div');
                     wrap.className='wvServiceProblem';message.setAttribute('role','status');
@@ -3227,17 +3327,19 @@
     function installLogUI(parent){
         const make=(tag,cls='',text='')=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text)n.textContent=text;return n;};
         const style=make('style');style.textContent=`
-            .wvLogToolbar,.wvLogTabs,.wvLogActions{display:flex;flex-wrap:wrap;gap:5px;align-items:center;margin:5px 0}.wvLogToolbar select{width:auto!important;flex:1;min-width:95px}.wvLogToolbar input{width:100%;box-sizing:border-box}.wvLogTabs button[aria-pressed=true]{background:#ddd!important;color:#171717!important}.wvLogCounts{font-size:11px;color:#bbb;margin:6px 0;min-height:16px}.wvLogTable{overflow:auto;max-height:370px;overscroll-behavior:contain;touch-action:pan-y}.wvTraceRow{display:grid;grid-template-columns:minmax(130px,1.2fr) 58px minmax(130px,2fr);gap:8px;align-items:center;min-width:380px;padding:6px 2px;border-bottom:1px solid #ffffff12;font-size:11px}.wvTraceRow[data-child=true]{padding-left:14px}.wvTraceRow[data-error=true]{color:#ffaaaa}.wvTraceName{font:inherit!important;padding:2px!important;margin:0!important;min-height:24px!important;background:transparent!important;border:0!important;text-align:left;overflow-wrap:anywhere}.wvTraceName small{font-size:10px;margin:0;color:#999}.wvTraceDuration{font-variant-numeric:tabular-nums;text-align:right}.wvTraceTrack{height:16px;position:relative;background:repeating-linear-gradient(90deg,#ffffff07 0,#ffffff07 1px,transparent 1px,transparent 25%);overflow:hidden;border-radius:3px}.wvTracePhase{position:absolute;top:2px;height:12px;min-width:2px;border-radius:2px;background:#7e83c7}.wvTracePhase[data-phase=queue]{background:#8b919c}.wvTracePhase[data-phase=execute]{background:#657c8b}.wvTracePhase[data-phase=request],.wvTracePhase[data-phase=http]{background:#61a5e8}.wvTracePhase[data-phase=poll],.wvTracePhase[data-phase=polling]{background:#b48ce3}.wvTracePhase[data-phase=local],.wvTracePhase[data-phase=decode],.wvTracePhase[data-phase=vad]{background:#68bb99}.wvTracePhase[data-phase=websocket]{background:#e2b364}.wvTraceRow[data-running=true] .wvTraceTrack{outline:1px solid #ffffff25}.wvLogLegend{font-size:10px;color:#aaa;line-height:1.6}.wvLogAxis{display:flex;justify-content:space-between;font-size:10px;color:#aaa;margin:5px 0}.wvTraceDetail{font:11px/1.5 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0;padding:8px;background:#ffffff08;border-radius:6px;max-height:260px;overflow:auto;user-select:text}.wvLogEvent{padding:7px 2px;border-bottom:1px solid #ffffff13;font-size:11px;overflow-wrap:anywhere}.wvLogEvent small{font-size:10px;margin:0}.wvLogEvent[data-error=true]{color:#ffaaaa}.wvLogStats table{width:100%;border-collapse:collapse;font-size:10px}.wvLogStats td,.wvLogStats th{padding:5px 3px;text-align:right;border-bottom:1px solid #ffffff13}.wvLogStats td:first-child,.wvLogStats th:first-child{text-align:left}.wvServiceProblem{padding:9px;background:#5b33332e;border:1px solid #c4826845;border-radius:8px;margin:6px 0;font-size:11px;overflow-wrap:anywhere}.wvServiceProblem strong{display:block;margin-bottom:4px}.wvServiceProblem small{margin:4px 0}.wvServiceProblem button{font-size:11px}.wvServiceProblems{margin:4px}.wvLogHelp{font-size:10px;color:#aaa}.wvLogEmpty{padding:14px 2px;color:#aaa;font-size:11px}
+            .wvLogToolbar,.wvLogTabs,.wvLogActions{display:flex;flex-wrap:wrap;gap:5px;align-items:center;margin:5px 0}.wvLogToolbar select{width:auto!important;flex:1;min-width:95px}.wvLogToolbar input{width:100%;box-sizing:border-box}.wvLogTabs button[aria-pressed=true]{background:#ddd!important;color:#171717!important}.wvLogCounts{font-size:11px;color:#bbb;margin:6px 0;min-height:16px}.wvLogTable{overflow:auto;max-height:370px;overscroll-behavior:contain;touch-action:pan-y}.wvTraceRow{display:grid;grid-template-columns:minmax(0,1.4fr) 50px minmax(0,1fr);gap:8px;align-items:center;min-width:0;padding:6px 2px;border-bottom:1px solid #ffffff12;font-size:11px}.wvTraceRow[data-child=true]{padding-left:14px}.wvTraceRow[data-error=true]{color:#ffaaaa}.wvTraceName{font:inherit!important;padding:2px!important;margin:0!important;min-height:24px!important;background:transparent!important;border:0!important;text-align:left;overflow-wrap:anywhere}.wvTraceName small{font-size:10px;margin:0;color:#999}.wvTraceDuration{font-variant-numeric:tabular-nums;text-align:right}.wvTraceTrack{height:16px;position:relative;background:repeating-linear-gradient(90deg,#ffffff07 0,#ffffff07 1px,transparent 1px,transparent 25%);overflow:hidden;border-radius:3px}.wvTracePhase{position:absolute;top:2px;height:12px;min-width:2px;border-radius:2px;background:#7e83c7}.wvTracePhase[data-phase=queue]{background:#8b919c}.wvTracePhase[data-phase=execute]{background:#657c8b}.wvTracePhase[data-phase=request],.wvTracePhase[data-phase=http]{background:#61a5e8}.wvTracePhase[data-phase=poll],.wvTracePhase[data-phase=polling]{background:#b48ce3}.wvTracePhase[data-phase=local],.wvTracePhase[data-phase=decode],.wvTracePhase[data-phase=vad]{background:#68bb99}.wvTracePhase[data-phase=websocket]{background:#e2b364}.wvTraceRow[data-running=true] .wvTraceTrack{outline:1px solid #ffffff25}.wvLogLegend{font-size:10px;color:#aaa;line-height:1.6}.wvLogAxis{display:flex;justify-content:space-between;font-size:10px;color:#aaa;margin:5px 0}.wvTraceDetail{font:11px/1.5 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0;padding:8px;background:#ffffff08;border-radius:6px;max-height:260px;overflow:auto;user-select:text}.wvLogEvent{padding:7px 2px;border-bottom:1px solid #ffffff13;font-size:11px;overflow-wrap:anywhere}.wvLogEvent small{font-size:10px;margin:0}.wvLogEvent[data-error=true]{color:#ffaaaa}.wvLogStats table{width:100%;border-collapse:collapse;font-size:10px}.wvLogStats td,.wvLogStats th{padding:5px 3px;text-align:right;border-bottom:1px solid #ffffff13}.wvLogStats td:first-child,.wvLogStats th:first-child{text-align:left}.wvServiceProblem{padding:9px;background:#5b33332e;border:1px solid #c4826845;border-radius:8px;margin:6px 0;font-size:11px;overflow-wrap:anywhere}.wvServiceProblem strong{display:block;margin-bottom:4px}.wvServiceProblem small{margin:4px 0}.wvServiceProblem button{font-size:11px}.wvServiceProblems{margin:4px}.wvLogHelp{font-size:10px;color:#aaa}.wvTraceName small{display:block}.wvLogStats{overflow:auto}
+            @media(pointer:coarse){.wvTraceName,.wvServiceProblem button,.wvLogToolbar select,.wvLogActions button,.wvLogTabs button{min-height:44px!important}}
+            .wvLogEmpty{padding:14px 2px;color:#aaa;font-size:11px}
         `;root.append(style);
         const tabs=make('div','wvLogTabs'),waterfallButton=make('button','','Waterfall'),eventsButton=make('button','','Log');tabs.append(waterfallButton,eventsButton);
         const toolbar=make('div','wvLogToolbar'),kind=make('select'),state=make('select'),search=make('input');kind.setAttribute('aria-label','Lọc dịch vụ');state.setAttribute('aria-label','Lọc trạng thái');search.type='search';search.placeholder='Tìm dịch vụ, model hoặc tác vụ';search.setAttribute('aria-label',search.placeholder);
         kind.add(new Option('Tất cả dịch vụ',''));for(const [value,name] of Object.entries(logKindNames))kind.add(new Option(name,value));for(const [name,value] of [['Tất cả trạng thái',''],['Đang chạy','active'],['Lỗi','error']])state.add(new Option(name,value));toolbar.append(kind,state,search);
         const actions=make('div','wvLogActions'),record=make('button'),clear=make('button','','Xóa lịch sử'),json=make('button','','Xuất JSON'),chrome=make('button','','Chrome Trace'),zoom=make('select'),followLabel=make('label'),follow=make('input');
         zoom.setAttribute('aria-label','Khoảng thời gian Waterfall');for(const [name,value] of [['Vừa khung','fit'],['30 giây','30'],['2 phút','120'],['5 phút','300']])zoom.add(new Option(name,value));follow.type='checkbox';follow.checked=true;followLabel.append(follow,document.createTextNode(' Theo dõi'));actions.append(record,clear,json,chrome,zoom,followLabel);
-        const counts=make('div','wvLogCounts'),stats=make('details','wvLogStats'),statsBody=make('div');stats.append(make('summary','','Độ trễ API trong phiên'),statsBody);
+        const counts=make('div','wvLogCounts'),stats=make('details','wvLogStats'),statsBody=make('div');stats.append(make('summary','','Độ trễ API và tác vụ trong phiên'),statsBody);
         const legend=make('div','wvLogLegend','Xám: hàng đợi · Xám xanh: tác vụ cha · Xanh dương: request · Tím: chờ polling · Xanh lá: local · Vàng: WebSocket'),axis=make('div','wvLogAxis'),fromLabel=make('span'),toLabel=make('span');axis.append(fromLabel,toLabel);
         const rows=make('div','wvLogTable'),events=make('div','wvLogTable'),detail=make('pre','wvTraceDetail');detail.hidden=true;
-        const help=make('small','wvLogHelp','Request là thời gian từ lúc gửi đến khi nhận xong phản hồi. Chưa tách được upload, TTFB hay thời gian xử lý trên server. Không ghi nội dung audio, phụ đề, prompt hoặc khóa API.');
+        const help=make('small','wvLogHelp','Request là thời gian từ lúc gửi đến khi nhận xong phản hồi. Chưa tách được upload, TTFB hay thời gian xử lý trên server. Bản xuất dùng mã model và lược bỏ đường dẫn, thông báo tự do cùng nội dung yêu cầu.');
         parent.append(tabs,toolbar,counts,stats,actions,legend,axis,rows,events,detail,help);
         let view='waterfall',selected='',eventSignature='',statsSignature='',frozenNow=null,currentChildren=new Map();const expanded=new Set(),rowNodes=new Map();
         const write=(n,t)=>{if(n.textContent!==t)n.textContent=t;};
@@ -3246,15 +3348,15 @@
         record.onclick=()=>{traceSetRecording(!traceSnapshot().recording);refresh();};clear.onclick=()=>{traceClear();selected='';eventSignature='';refresh();};json.onclick=()=>download('web-voiceover-log.json',traceExport('json'),false);chrome.onclick=()=>download('web-voiceover-trace.json',traceExport('chrome'),false);
         for(const input of [kind,state,zoom])input.onchange=()=>{eventSignature=statsSignature='';refresh();};search.oninput=()=>{eventSignature=statsSignature='';refresh();};follow.onchange=()=>{frozenNow=follow.checked?null:traceSnapshot().now;refresh();};stats.ontoggle=()=>{statsSignature='';if(stats.open)refresh();};
         function renderStats(){
-            if(!stats.open)return;const q=search.value.toLocaleLowerCase(),groups=perfSnapshot().groups.filter(g=>g.scope==='request'&&logMatches(g,kind.value,'',q));
+            if(!stats.open)return;const q=search.value.trim().toLocaleLowerCase(),groups=perfSnapshot().groups.filter(g=>(g.scope==='request'||g.metric)&&logMatches(g,kind.value,'',q)&&(!state.value||(state.value==='active'?g.active:g.errors)));
             const sig=JSON.stringify(groups);if(sig===statsSignature)return;statsSignature=sig;statsBody.replaceChildren();
-            statsBody.append(make('small','wvLogHelp','p50/p95: các request thành công gần nhất; thời gian hàng đợi và polling được xem riêng trên Waterfall. Vẫn đo khi tạm dừng ghi log.'));
-            if(!groups.length){statsBody.append(make('div','wvLogEmpty','Chưa có request phù hợp.'));return;}
+            statsBody.append(make('small','wvLogHelp','p50/p95 của các lượt thành công trong phiên. Phụ đề tính từ khi bắt đầu chuẩn bị audio. Audio TTS tính từ yêu cầu tạo âm thanh tới khi có bản đầu tiên trong cache. Vẫn đo khi tạm dừng ghi log.'));
+            if(!groups.length){statsBody.append(make('div','wvLogEmpty','Chưa có số đo phù hợp.'));return;}
             const table=make('table'),head=make('tr');for(const name of ['Dịch vụ / model','Xong','Lỗi','p50','p95'])head.append(make('th','',name));table.append(head);
-            for(const g of groups){const tr=make('tr');for(const t of [(logKindNames[g.kind]||g.kind)+' · '+(g.model||g.service),String(g.count),String(g.errors),logDuration(g.p50),logDuration(g.p95)])tr.append(make('td','',t));table.append(tr);}statsBody.append(table);
+            for(const g of groups){const tr=make('tr');for(const t of [(logKindNames[g.kind]||g.kind)+' · '+(logMetricNames[g.metric]||g.method||'WS')+' '+(g.model||g.service),String(g.count),String(g.errors),logDuration(g.p50),logDuration(g.p95)])tr.append(make('td','',t));table.append(tr);}statsBody.append(table);
         }
-        function renderDetail(span){
-            detail.hidden=!span;if(!span)return;const phases=span.phases.map(p=>(logPhaseNames[p.name]||p.name)+': '+logDuration((p.end??traceSnapshot().now)-p.start));
+        function renderDetail(span,now){
+            detail.hidden=!span;if(!span)return;const phases=span.phases.map(p=>(logPhaseNames[p.name]||p.name)+': '+logDuration((p.end??now)-p.start));
             const text=[span.name,(span.service||'')+(span.model?' · '+span.model:''),'Trạng thái: '+span.state,(span.method||'')+' '+(span.path||''),span.status?'HTTP '+span.status:'','Tổng: '+logDuration(span.duration),...phases];
             if(Number.isFinite(span.bytes))text.push('Body nhận: '+span.bytes.toLocaleString('vi-VN')+' byte (không phải kích thước trên đường truyền)');
             if(Number.isFinite(span.sentBytes))text.push('Body gửi: '+span.sentBytes.toLocaleString('vi-VN')+' byte');
@@ -3263,6 +3365,7 @@
         }
         function renderSpans(snapshot,filtered){
             const now=frozenNow??snapshot.now,allIds=new Set(filtered.map(s=>s.id)),children=new Map();for(const span of filtered)if(span.parentId&&allIds.has(span.parentId)){const list=children.get(span.parentId)||[];list.push(span);children.set(span.parentId,list);}
+            for(const id of expanded)if(!allIds.has(id))expanded.delete(id);
             currentChildren=children;const visible=[],append=span=>{visible.push(span);if(expanded.has(span.id)||state.value)for(const child of children.get(span.id)||[])append(child);};for(const span of filtered)if(!span.parentId||!allIds.has(span.parentId))append(span);
             const limit=250,list=visible.slice(-limit),min=Math.min(now,...filtered.map(s=>s.start)),end=Math.max(min+1000,...filtered.map(s=>s.end??now)),window=zoom.value==='fit'?Math.max(1000,end-min):Number(zoom.value)*1000,start=zoom.value==='fit'?min:Math.max(min,now-window),range=window;
             write(fromLabel,'+'+((start-min)/1000).toFixed(1)+' s');write(toLabel,'+'+((start+range-min)/1000).toFixed(1)+' s'+(visible.length>limit?' · '+limit+'/'+visible.length+' dòng':''));
@@ -3271,21 +3374,24 @@
                 if(previous?previous.nextSibling!==nodes.wrap:rows.firstChild!==nodes.wrap)rows.insertBefore(nodes.wrap,previous?previous.nextSibling:rows.firstChild);previous=nodes.wrap;
                 nodes.wrap.dataset.child=String(!!span.parentId&&allIds.has(span.parentId));nodes.wrap.dataset.error=String(span.state==='error');nodes.wrap.dataset.running=String(span.state==='running');nodes.name.setAttribute('aria-pressed',String(selected===span.id));
                 write(nodes.title,(children.has(span.id)?expanded.has(span.id)?'▾ ':'▸ ':'')+(span.name||span.method||logKindNames[span.kind]||span.kind));write(nodes.sub,(span.service||span.model||logKindNames[span.kind]||span.kind)+' · '+(span.state==='running'?(logPhaseNames[span.phase]||span.phase||'Đang chạy'):span.state==='success'?'Xong':span.state==='error'?'Lỗi':span.state==='abort'?'Đã hủy':'Đang chờ'));
-                write(nodes.duration,logDuration(span.end!=null?span.duration:Math.max(0,now-span.start)));nodes.track.replaceChildren();for(const phase of span.phases){const a=Math.max(start,phase.start),b=Math.min(start+range,phase.end??now);if(b<a)continue;const bar=make('i','wvTracePhase');bar.dataset.phase=phase.name;bar.style.left=((a-start)/range*100)+'%';bar.style.width=Math.max(.2,(b-a)/range*100)+'%';bar.title=(logPhaseNames[phase.name]||phase.name)+' · '+logDuration((phase.end??now)-phase.start);nodes.track.append(bar);}
+                write(nodes.duration,logDuration(span.end!=null?span.duration:Math.max(0,now-span.start)));
+                const geometry=[start,range,span.end??now,span.phase].join('|');
+                if(nodes.geometry===geometry)continue;
+                nodes.geometry=geometry;nodes.track.replaceChildren();for(const phase of span.phases){const a=Math.max(start,phase.start),b=Math.min(start+range,phase.end??now);if(b<a)continue;const bar=make('i','wvTracePhase');bar.dataset.phase=phase.name;bar.style.left=((a-start)/range*100)+'%';bar.style.width=Math.max(.2,(b-a)/range*100)+'%';bar.title=(logPhaseNames[phase.name]||phase.name)+' · '+logDuration((phase.end??now)-phase.start);nodes.track.append(bar);}
             }
             if(!list.length){if(!rows.querySelector('.wvLogEmpty'))rows.append(make('div','wvLogEmpty','Chưa có tác vụ phù hợp. Các tác vụ mới sẽ xuất hiện tại đây.'));}else rows.querySelector('.wvLogEmpty')?.remove();
-            renderDetail(snapshot.spans.find(s=>s.id===selected));
+            renderDetail(list.find(s=>s.id===selected),now);
         }
         function renderEvents(snapshot,filtered){
-            const sig=JSON.stringify(filtered.map(e=>[e.id,e.count,e.message]));if(sig===eventSignature)return;eventSignature=sig;const wasAtBottom=events.scrollHeight-events.scrollTop-events.clientHeight<32;events.replaceChildren();
+            const sig=JSON.stringify(filtered.map(e=>[e.id,e.count,e.message]));if(sig===eventSignature)return;eventSignature=sig;const oldTop=events.scrollTop,wasAtBottom=events.scrollHeight-events.scrollTop-events.clientHeight<32;events.replaceChildren();
             for(const event of filtered.slice(-250)){const row=make('div','wvLogEvent');row.dataset.error=String(event.level==='error');row.append(make('small','',(event.wallTime?new Date(event.wallTime).toLocaleTimeString('vi-VN',{hour12:false}):'+'+(event.time/1000).toFixed(1)+'s')+' · '+(logKindNames[event.kind]||event.kind)+(event.service?' · '+event.service:'')),make('div','',event.message+(event.count>1?' ×'+event.count:'')));events.append(row);}
-            if(!filtered.length)events.append(make('div','wvLogEmpty','Chưa có sự kiện phù hợp.'));if(follow.checked&&wasAtBottom)events.scrollTop=events.scrollHeight;
+            if(!filtered.length)events.append(make('div','wvLogEmpty','Chưa có sự kiện phù hợp.'));events.scrollTop=follow.checked&&wasAtBottom?events.scrollHeight:oldTop;
         }
         function refresh(){
             const snapshot=traceSnapshot(),query=search.value.trim().toLocaleLowerCase();write(record,snapshot.recording?'Tạm dừng ghi':'Tiếp tục ghi');record.setAttribute('aria-pressed',String(snapshot.recording));
             const filtered=snapshot.spans.filter(s=>logMatches(s,kind.value,state.value,query)),filteredEvents=snapshot.events.filter(e=>logMatches(e,kind.value,state.value,query));
-            const active=filtered.filter(s=>s.state==='running').length,failed=filtered.filter(s=>s.state==='error').length;write(counts,view==='waterfall'?filtered.length+' tác vụ · '+active+' đang chạy · '+failed+' lỗi'+(!snapshot.recording?' · Đã tạm dừng ghi':''):filteredEvents.length+' sự kiện'+(!snapshot.recording?' · Đã tạm dừng ghi':''));
-            renderStats();if(view==='waterfall')renderSpans(snapshot,filtered);else renderEvents(snapshot,filteredEvents);
+            const active=filtered.filter(s=>s.state==='running').length,failed=filtered.filter(s=>s.state==='error').length;write(counts,view==='waterfall'?filtered.length+' tác vụ · '+active+' đang chạy · '+failed+' lỗi'+(!snapshot.recording?' · Đã tạm dừng ghi':''):filteredEvents.length+' sự kiện · '+filteredEvents.filter(e=>e.level==='error').length+' lỗi'+(!snapshot.recording?' · Đã tạm dừng ghi':''));
+            renderStats();if(view==='waterfall')renderSpans(snapshot,filtered);else{detail.hidden=true;renderEvents(snapshot,filteredEvents);}
         }
         showView('waterfall');
         return {refresh,filter(value){kind.value=Object.hasOwn(logKindNames,value)?value:'';state.value='';search.value='';eventSignature=statsSignature='';}};
@@ -3321,7 +3427,7 @@
             .wvMenuActions .wvServiceActions{flex:0 0 auto;display:flex;gap:6px}.wvMenuActions button{flex:1;border:0;border-radius:6px;min-height:34px;background:#414141;color:#fff;margin:0;padding:6px 10px}
             .wvMenuActions button:first-child{background:#dedede;color:#181818}.wvMenuPanel textarea{max-width:100%;box-sizing:border-box}
             .wvMenuScroll>*{min-width:0}.wvMenuPanel #duckSettings{border-top:1px solid #ffffff12;margin-top:6px;padding-top:5px}
-            @media (pointer:coarse){.wvMenuActions button{min-height:40px}.wvMenuScroll input[type=number],.wvMenuScroll input[type=text],.wvMenuScroll input[type=url],.wvMenuScroll input[type=search],.wvMenuScroll textarea{font-size:16px}}
+            @media (pointer:coarse){.wvMenuActions button,.wvMenuScroll .wvAction,.wvMenuScroll .wvRow,.wvMenuHead button{min-height:44px}.wvMenuScroll input[type=number],.wvMenuScroll input[type=text],.wvMenuScroll input[type=url],.wvMenuScroll input[type=search],.wvMenuScroll textarea{font-size:16px}}
         `;root.append(polish);
         const stash=make('div');stash.hidden=true;section.append(stash);stash.append($('ttsToggle'),$('collapse'),$('videoControls'));
         bar.replaceChildren();
@@ -3395,7 +3501,7 @@
         const asrConfig=make('label','','ASR: độ dài đoạn tối đa (giây)');const chunk=make('input');chunk.id='wvAsrChunk';Object.assign(chunk,{type:'number',min:5,max:120,step:5,value:asrChunkSeconds()});asrConfig.append(chunk);contents['buffer-config'].prepend(asrConfig);
         const aheadLabel=make('label','','ASR: buffer trước (giây)'),ahead=make('input'),parallelLabel=make('label','','ASR: job song song'),parallel=make('input');Object.assign(ahead,{type:'number',min:30,max:600,step:30,value:asrAheadSeconds()});Object.assign(parallel,{type:'number',min:1,max:8,step:1,value:asrParallel()});aheadLabel.append(ahead);parallelLabel.append(parallel);asrConfig.after(aheadLabel,parallelLabel);ahead.onchange=()=>{try{localStorage.setItem('wv-asr-ahead',String(Math.max(30,Math.min(600,Number(ahead.value)||180))));}catch{}ahead.value=asrAheadSeconds();asrDispatch(asrJob);};parallel.onchange=()=>{try{localStorage.setItem('wv-asr-parallel',String(Math.max(1,Math.min(8,Math.round(Number(parallel.value)||4)))));}catch{}parallel.value=asrParallel();asrDispatch(asrJob);};
         const vadLabel=make('label','','VAD: điểm cắt audio'),vadSelect=make('select');vadSelect.id='wvAsrVad';for(const [id,name] of [['off','Tắt · Đoạn cố định'],['rms','RMS · Khoảng lặng'],['silero','Silero VAD · WASM (thử nghiệm)']])vadSelect.add(new Option(name,id));vadSelect.value=asrVadMode();vadLabel.append(vadSelect);asrConfig.after(vadLabel);
-        const vadNote=make('small','','Đoạn đầu tối đa 6 giây để có kết quả sớm. Tăng số job dần sau thành công, luôn theo giới hạn model. Silero tải khi dùng; lỗi sẽ báo để bạn tự chọn lại. Audio gửi dạng WAV 16 kHz.');vadLabel.after(vadNote);
+        const vadNote=make('small','','Kế hoạch mới ưu tiên tối đa 6 giây gần vị trí phát. Job đã gửi giữ ranh giới cũ. Tăng số job dần sau thành công, luôn theo giới hạn model. Silero tải khi dùng; lỗi sẽ báo để bạn tự chọn lại. Audio gửi dạng WAV 16 kHz.');vadLabel.after(vadNote);
         vadSelect.onchange=()=>{try{localStorage.setItem('wv-asr-vad',vadSelect.value);}catch{}cancelAsr();asrReport('Đã đổi VAD; nhấn Bắt đầu để tạo phụ đề mới');};
         chunk.onchange=()=>{chunk.value=String(Math.max(5,Math.min(120,Number(chunk.value)||30)));try{localStorage.setItem('wv-asr-chunk',chunk.value);}catch{}cancelAsr();};
         refreshSubtitleApiOptions();refreshAsrOptions();
@@ -3582,7 +3688,7 @@
             const fill=(from,to,level)=>{const a=Math.max(0,Math.floor((from-start)/d*w)),b=Math.min(w,Math.ceil((to-start)/d*w));if(b>a)cached.fill(level,a,b);};
             if(subtitleSourceMode==='asr'){const asr=asrBufferSnapshot(),done=new Set(asr.done),inflight=new Set(asr.inflight);for(let i=0;i<asr.plan.length;i++){const part=asr.plan[i];if(done.has(i))fill(part.from/16000,part.to/16000,1);else if(inflight.has(i))fill(part.from/16000,part.to/16000,5);}}
             else if(verified&&sentences.length)fill(0,sentences.at(-1).end,1);
-            for(const c of sentences){const a=Math.max(0,Math.floor((c.start-start)/d*w)),b=Math.min(w,Math.ceil((c.end-start)/d*w));if(a>=w||b<=a)continue;const s=cacheCueState(c),waiting=pending.has(translationKey(c))||s.text&&audioJobs.has(audioKey(c,s.text)),level=s.audio?4:s.translated?3:waiting?5:2;for(let x=a;x<b;x++)cached[x]=level;}
+            for(const c of sentences){const a=Math.max(0,Math.floor((c.start-start)/d*w)),b=Math.min(w,Math.ceil((c.end-start)/d*w));if(a>=w||b<=a)continue;const s=cacheCueState(c),waiting=pending.has(translationKey(c))||s.text&&audioJobs.has(audioKey(c,s.text)),level=s.audio?4:waiting?5:s.translated?3:2;for(let x=a;x<b;x++)cached[x]=level;}
             const colors=['#484848','#252525','#a18acb','#6299db','#66bb8a','#d1ae61'];for(let a=0;a<w;){let b=a+1;while(b<w&&cached[b]===cached[a])b++;ctx.fillStyle=colors[cached[a]];ctx.fillRect(a,0,b-a,h);a=b;}
         }
         function drawPreview(signature){
@@ -3614,8 +3720,8 @@
                 asrHome.hidden=asrDetail.hidden=!asr;
                 if(asr){const label='ASR trước: '+Math.floor(asr.ahead)+'/'+asr.target+'s · '+asr.pending+' job · '+asr.cues+' cue';write(asrHome,label);write(asrDetail,label+' · Tổng '+fmt(asr.covered)+'/'+fmt(asr.duration)+(asr.complete?' · Hoàn thành':asr.running?' · Đang nhận dạng':' · Đã dừng'));}
                 const s=bufferSnapshot(),text=bufferReadyLabel(s);
-                const ahead=readyAheadSnapshot(),seconds=Math.floor(ahead.playable);write(homeRow.value,seconds+'s · '+text);homeWrap.title='Thời gian video sẵn sàng liên tục từ vị trí đang phát';write(readySeconds,(ahead.mode==='speech'?'Văn bản sẵn sàng: ':ahead.mode==='audio'?'Audio sẵn sàng trước: ':'Phụ đề sẵn sàng trước: ')+seconds+' giây');write(workState,'Đang chạy: ASR '+(asr?.pending||0)+' · Dịch '+new Set(pending.values()).size+' · TTS '+audioJobs.size);updateBar(homeBar,s);updateBar(mainBar,s);write(count,text);
-                write(legend,(s.useTranslation?'Bản dịch: '+s.tr+'/'+s.total:'Dịch thuật tắt')+' · '+(s.hasAudio?'Audio: '+s.au+'/'+s.total:enabled?'Web Speech / không có audio cache':'TTS tắt'));
+                const ahead=readyAheadSnapshot(),seconds=Math.floor(ahead.playable);write(homeRow.value,(ahead.mode==='speech'?'Văn bản · ':'')+seconds+'s'+(s.total&&text!=='Tắt'?' · '+text:''));homeWrap.title='Thời gian video sẵn sàng liên tục từ vị trí đang phát';write(readySeconds,(ahead.mode==='speech'?'Văn bản sẵn sàng: ':ahead.mode==='audio'?'Audio sẵn sàng trước: ':'Phụ đề sẵn sàng trước: ')+seconds+' giây');write(workState,'Đang chạy: ASR '+(asr?.pending||0)+' · Dịch '+new Set(pending.values()).size+' · TTS '+audioJobs.size);updateBar(homeBar,s);updateBar(mainBar,s);write(count,text);
+                write(legend,(s.useTranslation?'Bản dịch: '+s.tr+'/'+s.total:'Dịch thuật tắt')+' · '+(s.hasAudio?'Audio: '+s.au+'/'+s.total:enabled?(ahead.mode==='speech'?'Web Speech · văn bản':'Chưa chọn model TTS'):'TTS tắt'));
             }else if(page==='buffer-preview'){if(previewAt===null)previewAt=video?.currentTime||0;renderPosition();drawTimeline(signature());drawPreview(signature());}
         }};
     }
@@ -3770,7 +3876,7 @@
         $('contextAuto').checked=contextConfig.auto;$('contextStyle').value=contextConfig.style;
         for(const [id,k] of [['contextPrev','prev'],['contextNext','next']]){for(let i=0;i<=10;i++)$(id).add(new Option(String(i),String(i)));$(id).value=String(contextConfig[k]);}
 
-        for(const id of ['edgeVoice'])$(id).onchange=()=>{if(id==='edgeVoice')try{localStorage.setItem('wv-edge-voice-'+voiceLanguage(),$('edgeVoice').value);}catch{}edgeCooldownUntil=0;cancelAudioJobs();stop();reposition();loadVoices();};
+        for(const id of ['edgeVoice'])$(id).onchange=()=>{if(id==='edgeVoice')try{localStorage.setItem('wv-edge-voice-'+voiceLanguage(),$('edgeVoice').value);}catch{}edgeCooldownUntil=0;cancelAudioJobs();stop();reposition();loadVoices();retryAudio();};
 
         $('translate').onchange=()=>{invalidateTranslation();stop();reposition();$('voices').value='';loadVoices();applyOverlayStyle();wake();};$('skipMusic').onchange=()=>{if(segments.length)rebuildSpeech();};$('load').onclick=analyze;$('tracks').onchange=()=>loadTrack(Number($('tracks').value));$('ttsToggle').onclick=()=>setTtsEnabled(!enabled);$('export').onclick=()=>{if(segments.length)download('subtitle.json',JSON.stringify(segments,null,2),false);};
         // Persist controls previously missing storage; existing handlers remain intact.
@@ -3779,7 +3885,7 @@
         try{selectedModel.dataset.saved=localStorage.getItem('bili-ai-primaryProvider')||'index';}catch{selectedModel.dataset.saved='index';}
         selectedModel.onchange=()=>{try{localStorage.setItem('bili-ai-primaryProvider',selectedModel.value);}catch{}invalidateTranslation();stop();reposition();retryTranslation();wake();};
         for(const id of ['engine','edgeVoice','translate','api']){const el=$(id);try{const v=localStorage.getItem('bili-ai-'+id);if(v!==null){if(el.type==='checkbox')el.checked=v==='true';else if([...el.options].some(o=>o.value===v))el.value=v;}}catch{}el.addEventListener('change',()=>{try{localStorage.setItem('bili-ai-'+id,el.type==='checkbox'?String(el.checked):el.value);}catch{status('Không lưu được cài đặt');}});}
-        $('voices').addEventListener('change',()=>{try{localStorage.setItem('bili-ai-voice-'+voiceLanguage(),$('voices').value);}catch{}});
+        $('voices').addEventListener('change',()=>{try{localStorage.setItem('bili-ai-voice-'+voiceLanguage(),$('voices').value);}catch{}retryAudio();});
         for(const id of ['contextAuto','contextPrev','contextNext','contextStyle'])$(id).addEventListener('change',applyContext);
         for(const id of Object.values(promptFields))$(id).addEventListener('change',()=>{$('promptSave').click();});
         $('ttsToggle').addEventListener('click',()=>{try{localStorage.setItem('bili-ai-enabled',String(enabled));}catch{}});
