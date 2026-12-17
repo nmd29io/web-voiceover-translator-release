@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WVT Softsub Lab
 // @namespace    nmd29io/wvt/v2
-// @version      0.2.4
+// @version      0.2.5
 // @description  Vietnamese narration for Bilibili. Chinese cues are sent to Index Translate.
 // @match        https://www.bilibili.com/video/*
 // @match        https://m.bilibili.com/video/*
@@ -10,6 +10,9 @@
 // @connect      hdslb.com
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_registerMenuCommand
+// @inject-into  content
 // @run-at       document-idle
 // @updateURL    https://raw.githubusercontent.com/nmd29io/web-voiceover-translator-release/main/softsub.user.js
 // @downloadURL  https://raw.githubusercontent.com/nmd29io/web-voiceover-translator-release/main/softsub.user.js
@@ -18,7 +21,40 @@
 'use strict'
 const token=GM_getValue('bridgeToken','')
 const log=(...a)=>console.info('[WVT softsub]',...a)
-if(!/^[a-f0-9]{64}$/i.test(token)){log('Thiếu bridgeToken trong bộ nhớ userscript');return}
+function checkBridge(value){
+  return new Promise((resolve,reject)=>{
+    const fail=()=>reject(Error('Không kết nối được Bridge. Hãy bật Bridge trong app.'))
+    GM_xmlhttpRequest({
+      method:'GET',url:'http://127.0.0.1:8765/voices',anonymous:true,redirect:'error',
+      headers:{Authorization:'Bearer '+value},timeout:5000,responseType:'json',
+      onload:r=>{
+        if(r.status===401)reject(Error('Token không đúng. Sao chép lại từ app.'))
+        else if(r.status===503)resolve('Bridge đã xác thực, Android TTS chưa sẵn sàng.')
+        else if(r.status===200&&Array.isArray(r.response?.voices))resolve('Đã kết nối Bridge.')
+        else reject(Error('Bridge HTTP '+r.status))
+      },
+      onerror:fail,ontimeout:fail,onabort:fail
+    })
+  })
+}
+GM_registerMenuCommand('Kết nối Bridge',async()=>{
+  const value=window.prompt('Dán token đã sao chép từ Voice Bridge (64 ký tự):','')?.trim()
+  if(!value)return
+  if(!/^[a-f0-9]{64}$/i.test(value)){window.alert('Token phải có 64 ký tự hex.');return}
+  try{
+    const status=await checkBridge(value)
+    GM_setValue('bridgeToken',value)
+    window.alert(status+' Sẽ tải lại trang.')
+    location.reload()
+  }catch(e){window.alert(e.message)}
+})
+GM_registerMenuCommand('Kiểm tra Bridge',async()=>{
+  const value=GM_getValue('bridgeToken','')
+  if(!/^[a-f0-9]{64}$/i.test(value)){window.alert('Chưa có token. Chọn Kết nối Bridge.');return}
+  try{window.alert(await checkBridge(value))}
+  catch(e){window.alert(e.message)}
+})
+if(!/^[a-f0-9]{64}$/i.test(token)){log('Mở menu Violentmonkey → Kết nối Bridge');return}
 const key=()=>location.pathname+'?p='+(new URLSearchParams(location.search).get('p')||1)
 function request(url,signal,data){
   const local=!!data
