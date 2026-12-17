@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WVT Softsub Lab
 // @namespace    nmd29io/wvt/v2
-// @version      0.2.5
+// @version      0.2.6
 // @description  Vietnamese narration for Bilibili. Chinese cues are sent to Index Translate.
 // @match        https://www.bilibili.com/video/*
 // @match        https://m.bilibili.com/video/*
@@ -141,7 +141,7 @@ async function attach(v,{language,cues},life){
       if(n!==seq||signal.aborted)return
       log(e.message);release()
     }
-    if(n===seq&&(playing||hold))timer=setTimeout(sync,hold?350:3000)
+    if(n===seq&&(playing||hold||!document.hidden&&!v.ended))timer=setTimeout(sync,hold?350:3000)
   }
   document.addEventListener('visibilitychange',sync,{signal})
   for(const name of ['playing','pause','waiting','seeking','seeked','ratechange','ended','play'])
